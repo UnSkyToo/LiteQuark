@@ -389,23 +389,22 @@ namespace LiteQuark.Editor
             using var server = new BundleHttpServer(File.ReadAllBytes(Path.Combine(Reports, "version.bytes")));
             var runtime = LiteRuntime.Instance;
             var launcher = runtime.Launcher;
-            var previous = LiteRuntime.Setting;
-            var setting = new LiteSetting();
-            setting.Asset.BundleMode = BundleLoadMode.Remote;
+            var previous = launcher.Settings;
+            var setting = new LiteLauncherSettings();
+            setting.Asset.BundleModeByBuild = new BuildValue<BundleLoadMode>(BundleLoadMode.Remote);
             setting.Asset.BundleRemoteUri = new Uri(server.Url).GetLeftPart(UriPartial.Authority);
 
-            await runtime.Shutdown();
-            UniTask? shutdown = null;
+            await ValidationEnvironment.QuitRuntime();
             try
             {
-                runtime.Startup(launcher, setting);
+                launcher.Settings = setting;
+                runtime.Startup(launcher);
                 await Wait(() => server.BodyStarted, "In-flight startup manifest");
-                Check(runtime.State == LiteRuntime.RuntimeState.InitSystem && LiteRuntime.Asset == null && !server.Work.IsCompleted,
+                Check(runtime.State == LiteRuntime.RuntimeState.Starting && LiteRuntime.Asset == null && !server.Work.IsCompleted,
                     "AssetSystem initialization waits for the held HTTP manifest.");
 
-                shutdown = runtime.Shutdown().Preserve();
-                await Wait(() => shutdown.Value.Status.IsCompleted() && server.ClientClosed, "Cancelled startup HTTP request");
-                await shutdown.Value;
+                runtime.OnApplicationQuit();
+                await Wait(() => runtime.State == LiteRuntime.RuntimeState.Idle && server.ClientClosed, "Cancelled startup HTTP request");
                 Check(runtime.State == LiteRuntime.RuntimeState.Idle && LiteRuntime.Asset == null && !server.Work.IsCompleted,
                     "Shutdown aborts the socket and rolls back before the server releases the manifest.");
             }
@@ -414,9 +413,10 @@ namespace LiteQuark.Editor
                 if (runtime.State != LiteRuntime.RuntimeState.Idle)
                 {
                     server.ReleaseBody();
-                    await (shutdown ?? runtime.Shutdown());
+                    await ValidationEnvironment.QuitRuntime();
                 }
-                runtime.Startup(launcher, previous);
+                launcher.Settings = previous;
+                runtime.Startup(launcher);
                 await Wait(() => runtime.State == LiteRuntime.RuntimeState.Running, "Runtime startup after cancellation");
             }
         }

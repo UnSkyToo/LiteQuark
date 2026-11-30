@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using Cysharp.Threading.Tasks;
+using LiteQuark.Runtime;
 using UnityEditor;
 using UnityEngine;
 
@@ -12,6 +14,14 @@ namespace LiteQuark.Editor
 
         internal static BuildTarget BundleTarget => Application.platform == RuntimePlatform.OSXEditor
             ? BuildTarget.StandaloneOSX : BuildTarget.StandaloneWindows64;
+
+        internal static async UniTask QuitRuntime()
+        {
+            var runtime = LiteRuntime.Instance;
+            runtime.OnApplicationQuit();
+            await UniTask.WaitUntil(() => runtime.State == LiteRuntime.RuntimeState.Idle)
+                .Timeout(TimeSpan.FromSeconds(10));
+        }
 
         internal static string Reports(string suite)
         {

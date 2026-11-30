@@ -10,6 +10,8 @@ namespace LiteQuark.Runtime
         private readonly List<ISystem> _systemList = new();
         private readonly Dictionary<System.Type, ISystem> _systemTypeMap = new();
 
+        private ISystem _initializingSystem;
+
         private SystemCenter()
         {
         }
@@ -20,11 +22,6 @@ namespace LiteQuark.Runtime
             var count = _systemList.Count;
             for (var i = 0; i < count && i < _systemList.Count; i++)
             {
-                if (LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Error)
-                {
-                    break;
-                }
-
                 if (_systemList[i] is ITick tickSys)
                 {
                     tickSys.Tick(deltaTime);
@@ -46,11 +43,9 @@ namespace LiteQuark.Runtime
 
         internal async UniTask<bool> InitializeSystem(CancellationToken ct = default)
         {
-            ISystem unpublished = null;
             async UniTask<bool> InitializeAndPublish(ISystem system, string registeredName = null, ISystemSetting setting = null)
             {
-                unpublished = system;
-                if (ct.IsCancellationRequested) return false;
+                _initializingSystem = system;
                 var type = system.GetType();
                 var name = registeredName ?? type.AssemblyQualifiedName;
                 LLog.Info("Initialize {0}", name);
@@ -62,69 +57,54 @@ namespace LiteQuark.Runtime
                 if (ct.IsCancellationRequested) return false;
                 if (!initialized)
                 {
-                    LLog.Error("Initialize {0} failed", name);
+                    UnityEngine.Debug.LogError($"Initialize {name} failed");
                     return false;
                 }
 
                 _systemTypeMap.Add(type, system);
                 _systemList.Add(system);
-                unpublished = null;
+                _initializingSystem = null;
                 return true;
             }
 
-            try
-            {
-                if (ct.IsCancellationRequested) return false;
-                // Fix the registrations for this startup before any system can yield or edit the list.
-                var extensions = LiteRuntime.Setting.SystemList
-                    .Where(entry => entry != null && !entry.Disabled && !string.IsNullOrWhiteSpace(entry.AssemblyQualifiedName))
-                    .Select(entry => (entry.AssemblyQualifiedName, entry.Setting)).ToArray();
+            // Fix the registrations for this startup before any system can yield or edit the list.
+            var extensions = LiteRuntime.Setting.SystemList
+                .Where(entry => entry != null && !entry.Disabled && !string.IsNullOrWhiteSpace(entry.AssemblyQualifiedName))
+                .Select(entry => (entry.AssemblyQualifiedName, entry.Setting)).ToArray();
 
-                foreach (var system in CreateBuiltInSystems())
+            foreach (var system in CreateBuiltInSystems())
+            {
+                if (!await InitializeAndPublish(system)) return false;
+            }
+
+            foreach (var (assemblyQualifiedName, setting) in extensions)
+            {
+                var systemType = System.Type.GetType(assemblyQualifiedName);
+                if (systemType == null)
                 {
-                    if (!await InitializeAndPublish(system)) return false;
+                    throw new System.Exception($"cannot find system class type : {assemblyQualifiedName}");
                 }
 
-                foreach (var (assemblyQualifiedName, setting) in extensions)
+                if (_systemTypeMap.ContainsKey(systemType)) continue;
+                if (System.Activator.CreateInstance(systemType) is not ISystem system)
                 {
-                    var systemType = System.Type.GetType(assemblyQualifiedName);
-                    if (systemType == null)
-                    {
-                        throw new System.Exception($"cannot find system class type : {assemblyQualifiedName}");
-                    }
-
-                    if (_systemTypeMap.ContainsKey(systemType)) continue;
-                    if (System.Activator.CreateInstance(systemType) is not ISystem system)
-                    {
-                        throw new System.Exception($"incorrect {typeof(ISystem)} type : {assemblyQualifiedName}");
-                    }
-
-                    if (!await InitializeAndPublish(system, assemblyQualifiedName, setting)) return false;
+                    throw new System.Exception($"incorrect {typeof(ISystem)} type : {assemblyQualifiedName}");
                 }
 
-                return !ct.IsCancellationRequested;
+                if (!await InitializeAndPublish(system, assemblyQualifiedName, setting)) return false;
             }
-            catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return false;
-            }
-            catch (System.Exception ex)
-            {
-                LLog.Exception(ex);
-                return false;
-            }
-            finally
-            {
-                if (unpublished != null)
-                {
-                    await LiteRuntime.TryDisposeAsync(unpublished);
-                }
-            }
+
+            return true;
         }
 
         internal async UniTask<bool> DisposeAsync()
         {
             var success = true;
+            if (_initializingSystem != null)
+            {
+                success = await LiteRuntime.FinishAtFrameBoundary(LiteRuntime.TryDisposeAsync(_initializingSystem));
+                _initializingSystem = null;
+            }
             while (_systemList.Count > 0)
             {
                 var index = _systemList.Count - 1;

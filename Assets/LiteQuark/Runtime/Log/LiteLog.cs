@@ -9,8 +9,7 @@ namespace LiteQuark.Runtime
         private static bool IsEnabled(LogLevel level)
         {
             var setting = LiteRuntime.Setting;
-            return setting == null || LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Idle ||
-                (setting.Log.Levels & level) != 0;
+            return setting == null || (setting.Log.Levels & level) != 0;
         }
 
 #if UNITY_2022_2_OR_NEWER

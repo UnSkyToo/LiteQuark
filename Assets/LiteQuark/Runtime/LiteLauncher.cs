@@ -1,5 +1,4 @@
 using System;
-using Cysharp.Threading.Tasks;
 using UnityEngine;
 
 namespace LiteQuark.Runtime
@@ -11,10 +10,6 @@ namespace LiteQuark.Runtime
 #if UNITY_EDITOR
         public LiteBuildProfile EditorPreview = LiteBuildProfile.Development;
 #endif
-
-        private const int MaxConsecutiveErrors = 30;
-        private int _consecutiveUpdateErrors;
-        private int _consecutiveLateUpdateErrors;
 
         public LiteSetting CreateRuntimeSetting()
         {
@@ -28,43 +23,21 @@ namespace LiteQuark.Runtime
 
         private void Awake()
         {
-            try
-            {
-                DontDestroyOnLoad(this);
-                LiteRuntime.Instance.Startup(this);
-            }
-            catch (Exception ex)
-            {
-                if (LiteRuntime.Setting?.Common.ThrowException == true)
-                {
-                    throw;
-                }
-                else
-                {
-                    LLog.Exception(ex);
-                }
-            }
+            DontDestroyOnLoad(this);
+            LiteRuntime.Instance.Startup(this);
         }
 
         private void Update()
         {
-            if (!RunFramePhase(static () => LiteRuntime.Instance.Tick(Time.deltaTime), ref _consecutiveUpdateErrors))
-            {
-                return;
-            }
-
+            RunFramePhase(static () => LiteRuntime.Instance.Tick(Time.deltaTime));
 #if UNITY_EDITOR
             if (Input.GetKeyDown(KeyCode.F5))
             {
                 LiteRuntime.Instance.Restart();
             }
-            else if (Input.GetKeyDown(KeyCode.F6) && LiteRuntime.Instance.State != LiteRuntime.RuntimeState.ShuttingDown)
-            {
-                LiteRuntime.Instance.Shutdown().Forget();
-            }
             else if (Input.GetKeyDown(KeyCode.F11))
             {
-                LiteRuntime.Instance.EnterErrorState(FrameworkErrorCode.Unknown);
+                RunFramePhase(static () => throw new InvalidOperationException("F11 simulated a Runtime frame error."));
             }
             else if (Input.GetKeyDown(KeyCode.F12))
             {
@@ -75,50 +48,29 @@ namespace LiteQuark.Runtime
 
         private void LateUpdate()
         {
-            RunFramePhase(static () => LiteRuntime.Instance.LateTick(), ref _consecutiveLateUpdateErrors);
+            RunFramePhase(static () => LiteRuntime.Instance.LateTick());
         }
 
-        private bool RunFramePhase(Action update, ref int consecutiveErrors)
+        private static void RunFramePhase(Action update)
         {
             try
             {
                 update();
-                consecutiveErrors = 0;
             }
             catch (Exception ex)
             {
-                if (++consecutiveErrors >= MaxConsecutiveErrors)
-                {
-                    LLog.Error("Too many consecutive errors, entering error state.");
-                    LiteRuntime.Instance.EnterErrorState(FrameworkErrorCode.Unknown);
-                    return false;
-                }
+                LiteRuntime.Instance.OnFrameError(ex.Message);
                 if (LiteRuntime.Setting?.Common.ThrowException == true)
                 {
                     throw;
                 }
-                LLog.Exception(ex);
+                Debug.LogException(ex);
             }
-            return true;
         }
 
         private void OnApplicationQuit()
         {
-            try
-            {
-                LiteRuntime.Instance.OnApplicationQuit();
-            }
-            catch (Exception ex)
-            {
-                if (LiteRuntime.Setting?.Common.ThrowException == true)
-                {
-                    throw;
-                }
-                else
-                {
-                    LLog.Exception(ex);
-                }
-            }
+            LiteRuntime.Instance.OnApplicationQuit();
         }
 
         private void OnApplicationPause(bool pause)

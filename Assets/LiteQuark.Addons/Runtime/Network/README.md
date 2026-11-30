@@ -65,6 +65,6 @@ POST/PUT 的对象通过 LitJson 编码；泛型响应通过 `UnityEngine.JsonUt
 - 重启后从新一轮的 NetworkSystem 获取 `Http`。
 - 关闭前已接受的普通请求、上传、重试和未完成的批处理项，以失败响应结束（`StatusCode = 0`）；下载抛 `OperationCanceledException`。批处理保留输入顺序和已经完成的结果；已交付响应不被改写。
 - 已经进入的拦截器和调用方续体可能在重启后返回。框架阻止后续拦截器和发送；业务须避免旧续体或已排队的进度通知更新新会话。
-- Abort 只终止本地传输，不撤销服务端已经执行的写入。必须取得结果的请求应由业务在 Shutdown 前等待；必要的保存不要依赖应用退出时的跨帧关闭。
+- Abort 只终止本地传输，不撤销服务端已经执行的写入。业务需要请求结果时，应在发起重启前等待完成。必要数据应在退出前保存。
 
 HTTP 客户端的完整接口见 [HttpClient.cs](Http/HttpClient.cs)、[请求](Http/HttpRequest.cs) 和 [响应](Http/HttpResponse.cs)。

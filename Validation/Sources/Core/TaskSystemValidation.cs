@@ -329,7 +329,7 @@ namespace LiteQuark.Editor
             {
                 ("limit", null, "One retry is sent while paused, then failure is published exactly once."),
                 ("cancel", task => task.Cancel(), "Cancelling during the wait prevents the retry and its callback."),
-                ("error", _ => runtime.EnterErrorState(FrameworkErrorCode.Unknown),
+                ("error", _ => runtime.OnFrameError("Simulated frame error during download retry"),
                     "A retry due in Error cancels the task, completes its existing wait, and sends no request or callback.")
             };
             foreach (var (path, stopRetry, evidence) in scenarios)
@@ -383,7 +383,7 @@ namespace LiteQuark.Editor
                     Time.timeScale = originalScale;
                     if (runtime.State == LiteRuntime.RuntimeState.Error)
                     {
-                        await runtime.Shutdown();
+                        await ValidationEnvironment.QuitRuntime();
                         runtime.Startup(runtime.Launcher);
                         await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Startup after download Error case");
                     }

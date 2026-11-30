@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -12,6 +11,8 @@ namespace LiteQuark.Editor
 {
     internal static partial class CorePlayModeValidationRunner
     {
+        private const string CancellationFailure = "InjectedValidation lifetime cancellation";
+
         private sealed class ShutdownFixture
         {
             internal readonly List<string> Events = new();
@@ -25,13 +26,16 @@ namespace LiteQuark.Editor
             internal string FailedInitialization;
             internal string FailedDisposal;
             internal bool ThrowOnInitialize;
+            internal bool ThrowOnEntryCancellation;
             internal bool InTimerCallback;
             internal bool DisposalStartedInTimerCallback;
             internal int TicksAfterDispose;
+            internal Action OnTick;
             internal Action<string, float> OnLateTick;
         }
 
         private static ShutdownFixture _shutdownFixture;
+        private static LiteLauncherSettings _previousLauncherSettings;
 
         private abstract class ShutdownProbe
         {
@@ -53,6 +57,10 @@ namespace LiteQuark.Editor
             {
                 StartupToken = ct;
                 _fixture.Initialized.Add(_name);
+                if (_name == "entry" && _fixture.ThrowOnEntryCancellation)
+                {
+                    ct.Register(static () => throw new InvalidOperationException(CancellationFailure));
+                }
                 if (_name == _fixture.FailedInitialization)
                 {
                     if (_fixture.ThrowOnInitialize)
@@ -68,6 +76,7 @@ namespace LiteQuark.Editor
             {
                 Ticks++;
                 if (_disposed) _fixture.TicksAfterDispose++;
+                _fixture.OnTick?.Invoke();
             }
 
             public void LateTick(float deltaTime) => _fixture.OnLateTick?.Invoke(_name, deltaTime);
@@ -113,14 +122,16 @@ namespace LiteQuark.Editor
         private static async UniTask BeginShutdownFixture(ShutdownFixture fixture, Type firstSystemType = null)
         {
             var runtime = LiteRuntime.Instance;
-            if (runtime.State != LiteRuntime.RuntimeState.Idle) await runtime.Shutdown();
+            await ValidationEnvironment.QuitRuntime();
 
             _shutdownFixture = fixture;
-            var setting = new LiteSetting();
+            _previousLauncherSettings = runtime.Launcher.Settings;
+            var setting = new LiteLauncherSettings();
             setting.SystemList.Add(new LiteSystemEntry { AssemblyQualifiedName = (firstSystemType ?? typeof(ShutdownSystemOne)).AssemblyQualifiedName });
             setting.SystemList.Add(new LiteSystemEntry { AssemblyQualifiedName = typeof(ShutdownSystemTwo).AssemblyQualifiedName });
             setting.GameEntry = fixture.EntryType.AssemblyQualifiedName;
-            runtime.Startup(runtime.Launcher, setting);
+            runtime.Launcher.Settings = setting;
+            runtime.Startup(runtime.Launcher);
         }
 
         private static async UniTask WaitForRuntimeCondition(Func<bool> condition, string operation)
@@ -135,7 +146,7 @@ namespace LiteQuark.Editor
             }
         }
 
-        private static async UniTask FinishShutdownFixture(ShutdownFixture fixture, UniTask? shutdown = null)
+        private static async UniTask FinishShutdownFixture(ShutdownFixture fixture)
         {
             try
             {
@@ -143,26 +154,11 @@ namespace LiteQuark.Editor
                 fixture.EntryGate.TrySetResult();
                 fixture.SystemGate.TrySetResult();
 
-                var runtime = LiteRuntime.Instance;
-                if (!shutdown.HasValue && runtime.State is not LiteRuntime.RuntimeState.Idle and not LiteRuntime.RuntimeState.ShuttingDown)
-                    shutdown = runtime.Shutdown();
-
-                if (shutdown.HasValue)
-                {
-                    var pending = shutdown.Value;
-                    await WaitForRuntimeCondition(() => pending.Status != UniTaskStatus.Pending, "Fixture shutdown completion");
-                    await pending;
-                }
-                else
-                {
-                    await WaitForRuntimeCondition(() => runtime.State != LiteRuntime.RuntimeState.ShuttingDown, "Automatic failure cleanup");
-                }
-
-                if (runtime.State != LiteRuntime.RuntimeState.Idle)
-                    throw new Exception("Fixture cleanup did not finish in Idle: " + runtime.State);
+                await ValidationEnvironment.QuitRuntime();
             }
             finally
             {
+                LiteRuntime.Instance.Launcher.Settings = _previousLauncherSettings;
                 _shutdownFixture = null;
             }
         }
@@ -224,7 +220,7 @@ namespace LiteQuark.Editor
             Application.logMessageReceived += RecordLog;
             try
             {
-                if (runtime.State != LiteRuntime.RuntimeState.Idle) await runtime.Shutdown();
+                await ValidationEnvironment.QuitRuntime();
                 launcher.Settings = authored;
                 authored.Task.ConcurrencyLimit = 9;
                 authored.Asset.BundleModeByBuild = new BuildValue<BundleLoadMode>(BundleLoadMode.Simulate);
@@ -308,7 +304,7 @@ namespace LiteQuark.Editor
                     ui.ResolutionWidth == 1600,
                     "Runtime changes to profile, shared, nested retry and managed-reference Addon data do not write back to scene settings or leak across restart.");
 
-                await runtime.Shutdown();
+                await ValidationEnvironment.QuitRuntime();
                 logs.Clear();
                 LLog.Info(LogProbePrefix + "idle");
                 Check(logs.Count == 1 && logs[0] == (LogType.Log, LogProbePrefix + "idle"),
@@ -327,7 +323,7 @@ namespace LiteQuark.Editor
             finally
             {
                 Application.logMessageReceived -= RecordLog;
-                if (runtime.State != LiteRuntime.RuntimeState.Idle) await runtime.Shutdown();
+                await ValidationEnvironment.QuitRuntime();
                 launcher.Settings = originalSettings;
                 launcher.EditorPreview = originalPreview;
             }
@@ -344,7 +340,6 @@ namespace LiteQuark.Editor
                 InitializationGate = new UniTaskCompletionSource<bool>(),
                 OnLateTick = (name, dt) => calls.Add((name, dt))
             };
-            UniTask? shutdown = null;
             try
             {
                 await BeginShutdownFixture(fixture, typeof(SystemWithoutTick));
@@ -376,23 +371,74 @@ namespace LiteQuark.Editor
                 fixture.OnLateTick = (name, dt) =>
                 {
                     calls.Add((name, dt));
-                    if (name == "system 1") shutdown = runtime.Shutdown();
+                    if (name == "system 1") runtime.IsPause = true;
                 };
                 runtime.Tick(0.25f);
                 runtime.LateTick();
                 runtime.Tick(0.25f);
                 runtime.LateTick();
-                Check(runtime.State == LiteRuntime.RuntimeState.ShuttingDown &&
+                Check(runtime.IsPause &&
                     calls.SequenceEqual(new[] { ("entry", 0.25f), ("system 1", 0.25f) }),
-                    "Shutdown inside a late system stops the current traversal and subsequent late updates.");
+                    "Pausing inside a late system stops the current traversal and subsequent late updates.");
             }
-            finally { await FinishShutdownFixture(fixture, shutdown); }
+            finally { await FinishShutdownFixture(fixture); }
+        }
+
+        private static async UniTask RuntimeFrameErrors()
+        {
+            var runtime = LiteRuntime.Instance;
+            foreach (var phase in new[] { "Update", "LateUpdate", "Starting" })
+            {
+                var fixture = new ShutdownFixture { GatedInitialization = "entry" };
+                if (phase == "Starting")
+                {
+                    fixture.InitializationGate = new UniTaskCompletionSource<bool>();
+                    fixture.ThrowOnEntryCancellation = true;
+                }
+                fixture.EntryGate.TrySetResult();
+                fixture.SystemGate.TrySetResult();
+                try
+                {
+                    await BeginShutdownFixture(fixture);
+                    await WaitForRuntimeCondition(() => fixture.Initialized.Contains("entry"), "Frame error fixture startup");
+                    LiteRuntime.Setting.Log.Levels = LogLevel.None;
+                    LiteRuntime.Setting.Common.ThrowException = phase == "LateUpdate";
+                    var message = "InjectedValidation frame error in " + phase;
+                    void ThrowFrameError() => throw new InvalidOperationException(message);
+                    if (phase == "LateUpdate") fixture.OnLateTick = (_, _) => ThrowFrameError();
+                    else fixture.OnTick = ThrowFrameError;
+
+                    runtime.Launcher.enabled = true;
+                    await UniTask.WaitUntil(() => runtime.State == LiteRuntime.RuntimeState.Error)
+                        .Timeout(TimeSpan.FromSeconds(5));
+                    var ticks = fixture.Instances["system 1"].Ticks;
+                    runtime.Restart();
+                    await UniTask.NextFrame();
+                    await UniTask.NextFrame();
+                    Check(runtime.State == LiteRuntime.RuntimeState.Error && fixture.Instances["system 1"].Ticks == ticks &&
+                        _current.evidence.Count(line => line.Contains(message)) == 1,
+                        phase + " logs the first exception once with logs disabled and stops dispatching frames.");
+                    if (phase == "Starting")
+                    {
+                        await UniTask.WaitUntil(() => LiteRuntime.Setting == null).Timeout(TimeSpan.FromSeconds(5));
+                        Check(_current.evidence.Any(line => line.Contains(CancellationFailure)),
+                            "The cancellation callback exception is visible even with framework logs disabled.");
+                        Check(fixture.Instances["entry"].StartupToken.IsCancellationRequested &&
+                            fixture.Instances.Values.All(probe => probe.Disposals == 1),
+                            "A frame fault cancels the pending startup and releases its systems without returning to Running.");
+                    }
+                }
+                finally
+                {
+                    runtime.Launcher.enabled = false;
+                    await FinishShutdownFixture(fixture);
+                }
+            }
         }
 
         private static async UniTask RuntimeShutdownOrder()
         {
             var fixture = new ShutdownFixture { EntryType = typeof(EntryWithoutTick) };
-            UniTask? shutdown = null;
             try
             {
                 await BeginShutdownFixture(fixture);
@@ -404,19 +450,13 @@ namespace LiteQuark.Editor
                 Check(fixture.Instances["system 2"].Ticks > 0 && fixture.Instances["entry"].Ticks == 0,
                     "An entry without ITick runs its lifecycle while only the systems receive updates.");
 
-                shutdown = LiteRuntime.Instance.Shutdown();
-                Check(fixture.Events.Count == 0 && shutdown.Value.Status == UniTaskStatus.Pending,
-                    "Shutdown defers disposal until the initialization callback stack has exited.");
+                LiteRuntime.Instance.OnApplicationQuit();
                 await WaitForRuntimeCondition(() => fixture.Events.Count > 0, "Entry disposal");
-                Check(fixture.Events.SequenceEqual(new[] { "entry start" }) && shutdown.Value.Status == UniTaskStatus.Pending,
+                Check(fixture.Events.SequenceEqual(new[] { "entry start" }) && LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Stopping,
                     "Runtime shutdown waits for asynchronous entry disposal before starting later cleanup.");
                 await UniTask.NextFrame();
-                Check(fixture.Events.SequenceEqual(new[] { "entry start" }) && shutdown.Value.Status == UniTaskStatus.Pending,
+                Check(fixture.Events.SequenceEqual(new[] { "entry start" }) && LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Stopping,
                     "The pending entry continues to hold shutdown across a player loop.");
-
-                LiteRuntime.Instance.EnterErrorState(FrameworkErrorCode.Unknown);
-                Check(LiteRuntime.Instance.State == LiteRuntime.RuntimeState.ShuttingDown,
-                    "Reporting an error does not overwrite the active shutdown state.");
 
                 LiteRuntime.Instance.IsPause = true;
                 LiteRuntime.Setting.Common.TimeScale = 0f;
@@ -431,10 +471,10 @@ namespace LiteQuark.Editor
                     "Paused shutdown still drives Timer, but does not start the next disposal inside its callback.");
 
                 await WaitForRuntimeCondition(() => fixture.Events.Contains("system 2 start"), "First system disposal");
-                Check(fixture.Events.SequenceEqual(new[] { "entry start", "entry end", "system 2 start" }) && shutdown.Value.Status == UniTaskStatus.Pending,
+                Check(fixture.Events.SequenceEqual(new[] { "entry start", "entry end", "system 2 start" }) && LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Stopping,
                     "The entry finishes before reverse-order system disposal begins.");
                 await UniTask.NextFrame();
-                Check(fixture.Events.Count == 3 && shutdown.Value.Status == UniTaskStatus.Pending,
+                Check(fixture.Events.Count == 3 && LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Stopping,
                     "The pending system holds shutdown across a player loop.");
 
                 LiteRuntime.Timer.NextFrame(() =>
@@ -450,7 +490,7 @@ namespace LiteQuark.Editor
             }
             finally
             {
-                await FinishShutdownFixture(fixture, shutdown);
+                await FinishShutdownFixture(fixture);
             }
 
             Check(fixture.Events.SequenceEqual(new[] { "entry start", "entry end", "system 2 start", "system 2 end", "system 1 start", "system 1 end" }) &&
@@ -463,16 +503,18 @@ namespace LiteQuark.Editor
         private static async UniTask RuntimeInitializationReturnsFalse()
         {
             var fixture = new ShutdownFixture { FailedInitialization = "system 2" };
-            fixture.SystemGate.TrySetResult();
             try
             {
                 await BeginShutdownFixture(fixture);
-                await WaitForRuntimeCondition(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Idle, "False initialization cleanup");
+                await WaitForRuntimeCondition(() => fixture.Events.Contains("system 2 start"), "Failed system rollback");
                 Check(fixture.Initialized.SequenceEqual(new[] { "system 1", "system 2" }) && fixture.Instances.Count == 2,
                     "A false system initialization prevents entry construction.");
+                LiteRuntime.Instance.OnApplicationQuit();
+                fixture.SystemGate.TrySetResult();
+                await WaitForRuntimeCondition(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Idle, "Quit during startup rollback");
                 Check(fixture.Events.SequenceEqual(new[] { "system 2 start", "system 2 end", "system 1 start", "system 1 end" }) &&
                     fixture.Instances.Values.All(probe => probe.Disposals == 1),
-                    "The unpublished failed system and previously initialized system are both disposed exactly once.");
+                    "Quitting during rollback releases the unpublished system and its dependencies exactly once.");
                 Check(LiteRuntime.Get<ShutdownSystemOne>() == null && LiteRuntime.Get<ShutdownSystemTwo>() == null,
                     "Failed initialization leaves no published probe system after cleanup.");
             }
@@ -481,13 +523,21 @@ namespace LiteQuark.Editor
 
         private static async UniTask RuntimeInitializationThrows()
         {
-            var fixture = new ShutdownFixture { FailedInitialization = "entry", ThrowOnInitialize = true };
+            var fixture = new ShutdownFixture { FailedInitialization = "entry", ThrowOnInitialize = true, ThrowOnEntryCancellation = true };
             fixture.EntryGate.TrySetResult();
             fixture.SystemGate.TrySetResult();
+            var startupErrors = 0;
+            void OnError(FrameworkErrorCode code, string message)
+            {
+                if (code == FrameworkErrorCode.Startup) startupErrors++;
+            }
+            LiteRuntime.OnFrameworkError += OnError;
             try
             {
                 await BeginShutdownFixture(fixture);
-                await WaitForRuntimeCondition(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Idle, "Throwing initialization cleanup");
+                await WaitForRuntimeCondition(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Error, "Throwing initialization cleanup");
+                Check(startupErrors == 1 && _current.evidence.Any(line => line.Contains(CancellationFailure)),
+                    "A throwing cancellation callback is logged and the startup error is still reported once.");
                 Check(fixture.Initialized.SequenceEqual(new[] { "system 1", "system 2", "entry" }),
                     "The throwing entry is created through the real initialization path.");
                 Check(fixture.Events.SequenceEqual(new[] { "entry start", "entry end", "system 2 start", "system 2 end", "system 1 start", "system 1 end" }),
@@ -495,58 +545,58 @@ namespace LiteQuark.Editor
                 Check(fixture.Instances.Values.All(probe => probe.Disposals == 1),
                     "Initialization exceptions do not omit or duplicate disposal.");
             }
-            finally { await FinishShutdownFixture(fixture); }
+            finally
+            {
+                LiteRuntime.OnFrameworkError -= OnError;
+                await FinishShutdownFixture(fixture);
+            }
         }
 
         private static async UniTask RuntimeShutdownDuringInitialization()
         {
-            await CheckShutdownDuringInitialization(quitting: false);
-            await CheckShutdownDuringInitialization(quitting: true);
+            await CheckQuitDuringSystemInitialization();
 
             var fixture = new ShutdownFixture
             {
                 InitializationGate = new UniTaskCompletionSource<bool>(),
                 GatedInitialization = "entry"
             };
-            UniTask? shutdown = null;
             try
             {
                 await BeginShutdownFixture(fixture);
                 await WaitForRuntimeCondition(() => fixture.Initialized.Contains("entry"), "Pending entry initialization");
-                shutdown = LiteRuntime.Instance.Shutdown();
+                LiteRuntime.Instance.OnApplicationQuit();
                 await WaitForRuntimeCondition(() => fixture.Events.Contains("entry start"), "Cancelled entry disposal");
                 Check(fixture.Instances["entry"].StartupToken.IsCancellationRequested &&
                     !fixture.InitializationGate.Task.Status.IsCompleted() &&
                     fixture.Events.SequenceEqual(new[] { "entry start" }) && LiteRuntime.Get<ShutdownSystemTwo>() != null,
                     "Shutdown cancels the entry's initialization before disposing it with its systems still available.");
             }
-            finally { await FinishShutdownFixture(fixture, shutdown); }
+            finally { await FinishShutdownFixture(fixture); }
             Check(fixture.Instances["entry"].Ticks == 0 && fixture.Instances.Values.All(probe => probe.Disposals == 1),
                 "A cancelled entry never ticks and every initialized object is released once.");
         }
 
-        private static async UniTask CheckShutdownDuringInitialization(bool quitting)
+        private static async UniTask CheckQuitDuringSystemInitialization()
         {
             var fixture = new ShutdownFixture { InitializationGate = new UniTaskCompletionSource<bool>() };
-            UniTask? shutdown = null;
             try
             {
                 await BeginShutdownFixture(fixture);
                 await WaitForRuntimeCondition(() => fixture.Initialized.Contains("system 2"), "Gated system initialization after Asset manifest collection");
-                Check(LiteRuntime.Instance.State == LiteRuntime.RuntimeState.InitSystem &&
+                Check(LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Starting &&
                     fixture.Initialized.Contains("system 2") && LiteRuntime.Get<ShutdownSystemTwo>() == null,
                     "The initializing system is owned but not published.");
 
-                if (quitting) LiteRuntime.Instance.OnApplicationQuit();
-                else shutdown = LiteRuntime.Instance.Shutdown();
+                LiteRuntime.Instance.OnApplicationQuit();
                 await WaitForRuntimeCondition(() => fixture.Events.Contains("system 2 start"), "Cancelled system disposal");
                 Check(fixture.Instances["system 2"].StartupToken.IsCancellationRequested &&
                     !fixture.InitializationGate.Task.Status.IsCompleted() &&
                     fixture.Events.SequenceEqual(new[] { "system 2 start" }) && LiteRuntime.Get<ShutdownSystemTwo>() == null &&
                     LiteRuntime.Get<ShutdownSystemOne>() != null,
-                    "Shutdown or quit cancels the unpublished system's initialization while published dependencies stay available for disposal.");
+                    "Quit cancels the unpublished system's initialization while published dependencies stay available for disposal.");
             }
-            finally { await FinishShutdownFixture(fixture, shutdown); }
+            finally { await FinishShutdownFixture(fixture); }
 
             Check(fixture.Initialized.SequenceEqual(new[] { "system 1", "system 2" }) &&
                 fixture.Events.SequenceEqual(new[] { "system 2 start", "system 2 end", "system 1 start", "system 1 end" }) &&
@@ -557,8 +607,9 @@ namespace LiteQuark.Editor
         private static async UniTask RuntimeRestartStates()
         {
             var runtime = LiteRuntime.Instance;
-            if (runtime.State != LiteRuntime.RuntimeState.Idle) await runtime.Shutdown();
-            Throws<InvalidOperationException>(runtime.Restart, "Idle rejects Restart; startup remains explicit.");
+            await ValidationEnvironment.QuitRuntime();
+            runtime.Restart();
+            Check(runtime.State == LiteRuntime.RuntimeState.Idle, "Restart in Idle is ignored.");
 
             foreach (var target in new[] { "system 2", "entry" })
             {
@@ -571,16 +622,14 @@ namespace LiteQuark.Editor
                 {
                     await BeginShutdownFixture(fixture);
                     await WaitForRuntimeCondition(() => fixture.Initialized.Contains(target), "Gated initialization: " + target);
-                    var expected = target == "system 2" ? LiteRuntime.RuntimeState.InitSystem : LiteRuntime.RuntimeState.InitGameEntry;
-                    Check(runtime.State == expected, "The real startup is held in " + expected + ".");
-                    Throws<InvalidOperationException>(runtime.Restart, expected + " rejects Restart.");
+                    runtime.Restart();
                     LiteRuntime.Setting.Common.AutoRestartInBackground = true;
                     LiteRuntime.Setting.Common.BackgroundLimitTime = 0f;
                     runtime.OnEnterBackground();
                     runtime.OnEnterForeground();
                     runtime.Tick(0f);
-                    Check(runtime.State == expected && runtime.IsFocus && !runtime.IsPause && fixture.Events.Count == 0,
-                        "An overdue foreground return resumes " + expected + " without requesting Restart.");
+                    Check(runtime.State == LiteRuntime.RuntimeState.Starting && runtime.IsFocus && !runtime.IsPause && fixture.Events.Count == 0,
+                        "An overdue foreground return during startup does not request Restart.");
                     LiteRuntime.Timer.NextFrame(() => fixture.InitializationGate.TrySetResult(true));
                     runtime.Tick(0f);
                     var published = LiteRuntime.Get<ShutdownSystemTwo>();
@@ -589,80 +638,13 @@ namespace LiteQuark.Editor
                         Check(published != null && published.Ticks == 0,
                             "Initialization resumed by Timer publishes the system immediately without ticking it in the current traversal.");
                     }
-                    await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Rejected request startup completion");
+                    await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Startup after an ignored restart");
                     runtime.Tick(0f);
                     Check(published.Ticks > 0 && runtime.State == LiteRuntime.RuntimeState.Running && fixture.Events.Count == 0,
-                        "The published system is updated on the next Tick. A rejected initialization request does not turn into a delayed restart.");
+                        "The published system is updated on the next Tick. A ignored initialization request does not turn into a delayed restart.");
                 }
                 finally { await FinishShutdownFixture(fixture); }
             }
-
-            var queued = new ShutdownFixture();
-            try
-            {
-                await BeginShutdownFixture(queued);
-                await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Queued request startup");
-                runtime.Restart();
-                runtime.EnterErrorState(FrameworkErrorCode.Unknown);
-                Throws<InvalidOperationException>(runtime.Restart, "Error rejects Restart.");
-                LiteRuntime.Setting.Common.AutoRestartInBackground = true;
-                LiteRuntime.Setting.Common.BackgroundLimitTime = 0f;
-                runtime.OnEnterBackground();
-                runtime.OnEnterForeground();
-                runtime.Tick(0f);
-                runtime.Tick(0f);
-                Check(runtime.State == LiteRuntime.RuntimeState.Error && queued.Events.Count == 0,
-                    "A request accepted before Error is consumed without starting shutdown or another generation.");
-            }
-            finally { await FinishShutdownFixture(queued); }
-
-            var failed = new ShutdownFixture { FailedInitialization = "system 2" };
-            var rejectedInCallback = false;
-            void OnStartupError(FrameworkErrorCode code, string message)
-            {
-                if (code != FrameworkErrorCode.Startup) return;
-                try { runtime.Restart(); }
-                catch (InvalidOperationException) { rejectedInCallback = true; throw; }
-            }
-            LiteRuntime.OnFrameworkError += OnStartupError;
-            try
-            {
-                await BeginShutdownFixture(failed);
-                await WaitForRuntimeCondition(() => failed.Events.Contains("system 2 start"), "Failed unpublished system starts disposal");
-                Check(!rejectedInCallback && LiteRuntime.Get<ShutdownSystemOne>() != null && LiteRuntime.Get<ShutdownSystemTwo>() == null,
-                    "The center owns the failed module until its disposal finishes, before Runtime reports the startup failure.");
-                failed.SystemGate.TrySetResult();
-                await WaitForRuntimeCondition(() => rejectedInCallback, "Startup error callback after Asset manifest collection");
-                Check(rejectedInCallback && runtime.State == LiteRuntime.RuntimeState.ShuttingDown,
-                    "Restart is explicitly rejected inside the startup error callback while automatic cleanup still begins.");
-                Check(_current.evidence.Any(line => line.Contains("Cannot restart runtime in state Error.")),
-                    "The original subscriber exception is logged during startup rollback.");
-            }
-            finally
-            {
-                LiteRuntime.OnFrameworkError -= OnStartupError;
-                await FinishShutdownFixture(failed);
-            }
-            Check(runtime.State == LiteRuntime.RuntimeState.Idle && failed.Instances.Values.All(probe => probe.Disposals == 1),
-                "The throwing error subscriber cannot prevent exactly-once rollback of the unpublished and published systems.");
-
-            var closing = new ShutdownFixture();
-            UniTask? shutdown = null;
-            try
-            {
-                await BeginShutdownFixture(closing);
-                await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Explicit shutdown startup");
-                runtime.Restart();
-                shutdown = runtime.Shutdown();
-                runtime.Restart();
-                runtime.Tick(0f);
-                Check(runtime.State == LiteRuntime.RuntimeState.ShuttingDown && shutdown.Value.Status == UniTaskStatus.Pending,
-                    "Explicit Shutdown clears a queued restart and ignores requests received while closing.");
-            }
-            finally { await FinishShutdownFixture(closing, shutdown); }
-            runtime.Tick(0f);
-            Check(runtime.State == LiteRuntime.RuntimeState.Idle,
-                "Ordinary Shutdown stays Idle instead of being upgraded to Restart.");
 
             var quitting = new ShutdownFixture();
             var replacement = new ShutdownFixture();
@@ -676,7 +658,7 @@ namespace LiteQuark.Editor
                 await WaitForRuntimeCondition(() => quitting.Events.Contains("system 2 start"), "Restart waits for system disposal");
                 runtime.OnApplicationQuit();
                 quitting.SystemGate.TrySetResult();
-                await WaitForRuntimeCondition(() => runtime.State != LiteRuntime.RuntimeState.ShuttingDown, "Quit finishes pending shutdown");
+                await WaitForRuntimeCondition(() => runtime.State != LiteRuntime.RuntimeState.Stopping, "Quit finishes pending shutdown");
                 Check(runtime.State == LiteRuntime.RuntimeState.Idle && replacement.Instances.Count == 0 &&
                     quitting.Instances.Values.All(probe => probe.Disposals == 1),
                     "Quit during restart disposes the old generation once and suppresses replacement startup.");
@@ -691,7 +673,7 @@ namespace LiteQuark.Editor
         private static async UniTask RuntimeRestartRequests()
         {
             var runtime = LiteRuntime.Instance;
-            var previous = new ShutdownFixture();
+            var previous = new ShutdownFixture { ThrowOnEntryCancellation = true };
             var replacement = new ShutdownFixture();
             replacement.EntryGate.TrySetResult();
             replacement.SystemGate.TrySetResult();
@@ -706,7 +688,9 @@ namespace LiteQuark.Editor
                 runtime.Restart();
                 runtime.Tick(0f);
                 await WaitForRuntimeCondition(() => previous.Events.Contains("entry start"), "Restart entry gate");
-                Check(runtime.State == LiteRuntime.RuntimeState.ShuttingDown && replacement.Instances.Count == 0,
+                Check(_current.evidence.Any(line => line.Contains(CancellationFailure)),
+                    "Restart logs the cancellation callback exception and proceeds to entry disposal.");
+                Check(runtime.State == LiteRuntime.RuntimeState.Stopping && replacement.Instances.Count == 0,
                     "Repeated Running requests start one shutdown and do not initialize replacements before disposal finishes.");
 
                 runtime.IsPause = true;
@@ -738,30 +722,18 @@ namespace LiteQuark.Editor
                 runtime.OnEnterBackground();
                 runtime.OnEnterForeground();
                 runtime.Tick(0f);
-                Check(runtime.State == LiteRuntime.RuntimeState.ShuttingDown,
+                Check(runtime.State == LiteRuntime.RuntimeState.Stopping,
                     "An overdue foreground return while Running requests the normal restart path.");
                 await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Foreground replacement startup");
                 Check(!ReferenceEquals(foregroundSystem, LiteRuntime.Get<ShutdownSystemTwo>()) &&
                     replacement.Instances.Values.All(probe => probe.Disposals == 1) && foregroundReplacement.Instances.Count == 3,
                     "Foreground restart disposes the previous generation once and initializes a working replacement.");
-
-                void FailOnForeground(EnterForegroundEvent message) => runtime.EnterErrorState(FrameworkErrorCode.Unknown);
-                LiteRuntime.Event.Register<EnterForegroundEvent>(FailOnForeground);
-                try
-                {
-                    runtime.OnEnterBackground();
-                    runtime.OnEnterForeground();
-                    runtime.Tick(0f);
-                    Check(runtime.State == LiteRuntime.RuntimeState.Error && foregroundReplacement.Events.Count == 0,
-                        "Automatic restart uses the state after foreground listeners, so an event entering Error does not request restart.");
-                }
-                finally { LiteRuntime.Event.UnRegister<EnterForegroundEvent>(FailOnForeground); }
             }
             finally
             {
                 previous.EntryGate.TrySetResult();
                 previous.SystemGate.TrySetResult();
-                await WaitForRuntimeCondition(() => runtime.State != LiteRuntime.RuntimeState.ShuttingDown, "Pending restart completion");
+                await WaitForRuntimeCondition(() => runtime.State != LiteRuntime.RuntimeState.Stopping, "Pending restart completion");
                 await FinishShutdownFixture(finalGeneration);
             }
         }
@@ -780,7 +752,7 @@ namespace LiteQuark.Editor
                     await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Startup after prior cleanup");
                     if (failure == "entry")
                     {
-                        await runtime.Shutdown();
+                        await ValidationEnvironment.QuitRuntime();
                     }
                     else
                     {

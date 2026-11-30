@@ -9,10 +9,9 @@ namespace LiteQuark.Runtime
         internal enum RuntimeState : byte
         {
             Idle,
-            InitSystem,
-            InitGameEntry,
+            Starting,
             Running,
-            ShuttingDown,
+            Stopping,
             Error,
         }
 
@@ -27,14 +26,13 @@ namespace LiteQuark.Runtime
         public LiteLauncher Launcher { get; private set; }
 
         private LiteSetting _setting = null;
-        private bool _useLauncherSettings;
         private IGameEntry _gameEntry;
         private int _lateTickFrame = -1;
         private float _enterBackgroundTime = 0.0f;
-        private bool _restartWhenNextFrame = false;
+        private bool _restartRequested;
         private bool _quitRequested;
-        private CancellationTokenSource _startupCts = null;
-        private UniTask<bool> _initialization;
+        private CancellationTokenSource _lifetime;
+        private UniTaskCompletionSource _stopRunning;
 
         private RuntimeState _state = RuntimeState.Idle;
         internal RuntimeState State => _state;
@@ -43,7 +41,7 @@ namespace LiteQuark.Runtime
         {
         }
 
-        public void Startup(LiteLauncher launcher, LiteSetting setting = null)
+        internal void Startup(LiteLauncher launcher)
         {
             if (_state != RuntimeState.Idle)
             {
@@ -54,69 +52,94 @@ namespace LiteQuark.Runtime
             IsFocus = true;
             Launcher = launcher;
             _lateTickFrame = -1;
-            _useLauncherSettings = setting == null;
-            _setting = setting ?? launcher.CreateRuntimeSetting();
             _enterBackgroundTime = 0.0f;
-            _restartWhenNextFrame = false;
+            _restartRequested = false;
             _quitRequested = false;
+            _state = RuntimeState.Starting;
+            RunAsync().Forget();
+        }
 
-            Application.targetFrameRate = _setting.Common.TargetFrameRate;
-            Input.multiTouchEnabled = _setting.Common.MultiTouch;
-            Screen.sleepTimeout = SleepTimeout.NeverSleep;
-            Random.InitState((int)System.DateTime.Now.Ticks);
+        private async UniTask RunAsync()
+        {
+            using var lifetime = new CancellationTokenSource();
+            _lifetime = lifetime;
 
-            _startupCts = new CancellationTokenSource();
-            _state = RuntimeState.InitSystem;
+            var ready = await InitializeAsync(lifetime.Token);
+            if (ready && !lifetime.IsCancellationRequested)
+            {
+                _state = RuntimeState.Running;
+                _stopRunning = new UniTaskCompletionSource();
+                await _stopRunning.Task;
+            }
+            else
+            {
+                if (!lifetime.IsCancellationRequested)
+                {
+                    _state = RuntimeState.Stopping;
+                    CancelLifetime();
+                    LiteUtils.SafeInvoke(OnFrameworkError, FrameworkErrorCode.Startup, "Runtime startup failed");
+                }
+                // A failed startup can resume inside a Task tick. Quit starts releasing immediately.
+                if (!_quitRequested)
+                {
+                    await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
+                }
+            }
 
-            var ct = _startupCts.Token;
-            // Startup and an external shutdown can both await the same initialization.
-            _initialization = InitializeAsync(ct).ToAsyncLazy().Task;
-            CompleteStartupAsync(ct).Forget();
+            var released = true;
+            if (_gameEntry != null)
+            {
+                released = await FinishAtFrameBoundary(TryDisposeAsync(_gameEntry));
+                _gameEntry = null;
+            }
+            released &= await SystemCenter.Instance.DisposeAsync();
+
+            _lifetime = null;
+            _stopRunning = null;
+            _setting = null;
+            _state = !_quitRequested && (!ready || _state == RuntimeState.Error)
+                ? RuntimeState.Error : RuntimeState.Idle;
+            if (_restartRequested && released && _state == RuntimeState.Idle)
+            {
+                Startup(Launcher);
+            }
         }
 
         private async UniTask<bool> InitializeAsync(CancellationToken ct)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            IGameEntry entry = null;
             try
             {
-                if (!await SystemCenter.Instance.InitializeSystem(ct) || ct.IsCancellationRequested)
+                _setting = Launcher.CreateRuntimeSetting();
+                Application.targetFrameRate = _setting.Common.TargetFrameRate;
+                Input.multiTouchEnabled = _setting.Common.MultiTouch;
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+                Random.InitState((int)System.DateTime.Now.Ticks);
+
+                if (!await SystemCenter.Instance.InitializeSystem(ct))
                 {
                     return false;
                 }
                 LLog.Info("Runtime: InitSystem duration {0}s", watch.Elapsed.TotalSeconds);
                 Get<LogSystem>().OpenViewer();
-                if (ct.IsCancellationRequested)
-                {
-                    return false;
-                }
                 if (string.IsNullOrWhiteSpace(_setting.GameEntry))
                 {
                     return true;
                 }
 
-                _state = RuntimeState.InitGameEntry;
                 var type = System.Type.GetType(_setting.GameEntry, throwOnError: true);
                 if (!typeof(IGameEntry).IsAssignableFrom(type))
                 {
                     throw new System.InvalidOperationException($"Game entry {type} must implement {nameof(IGameEntry)}.");
                 }
 
-                entry = (IGameEntry)System.Activator.CreateInstance(type);
-                var initialized = await entry.Initialize(ct);
-                if (ct.IsCancellationRequested)
+                _gameEntry = (IGameEntry)System.Activator.CreateInstance(type);
+                var initialized = await _gameEntry.Initialize(ct);
+                if (!initialized && !ct.IsCancellationRequested)
                 {
-                    return false;
+                    Debug.LogError($"Initialize game entry {type.FullName} failed");
                 }
-                if (!initialized)
-                {
-                    LLog.Error("Initialize game entry {0} failed", type.FullName);
-                    return false;
-                }
-
-                _gameEntry = entry;
-                entry = null;
-                return true;
+                return initialized;
             }
             catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -124,101 +147,56 @@ namespace LiteQuark.Runtime
             }
             catch (System.Exception ex)
             {
-                LLog.Exception(ex);
+                Debug.LogException(ex);
                 return false;
             }
-            finally
-            {
-                if (entry != null)
-                {
-                    await TryDisposeAsync(entry);
-                }
-            }
         }
-
-        private async UniTask CompleteStartupAsync(CancellationToken ct)
-        {
-            var ready = await _initialization;
-            _initialization = default;
-            if (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            if (ready)
-            {
-                _state = RuntimeState.Running;
-                return;
-            }
-
-            LiteUtils.SafeInvoke(EnterErrorState, FrameworkErrorCode.Startup);
-            if (!ct.IsCancellationRequested)
-            {
-                await Shutdown();
-            }
-        }
-
-        public UniTask Shutdown() => Shutdown(false).AsUniTask();
 
         internal void OnApplicationQuit()
         {
             _quitRequested = true;
-            if (_state != RuntimeState.ShuttingDown)
+            _restartRequested = false;
+            if (_lifetime == null)
             {
-                Shutdown(true).Forget();
-            }
-        }
-
-        private async UniTask<bool> Shutdown(bool atFrameBoundary)
-        {
-            if (_state == RuntimeState.Idle)
-            {
-                return true;
-            }
-
-            if (_state == RuntimeState.ShuttingDown)
-            {
-                throw new System.InvalidOperationException($"Cannot shutdown runtime in state {_state}.");
-            }
-
-            _state = RuntimeState.ShuttingDown;
-            _restartWhenNextFrame = false;
-
-            try
-            {
-                _startupCts?.Cancel();
-
-                if (!atFrameBoundary)
-                {
-                    await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
-                }
-                await FinishAtFrameBoundary(_initialization);
-
-                var success = true;
-                if (_gameEntry != null)
-                {
-                    success = await FinishAtFrameBoundary(TryDisposeAsync(_gameEntry));
-                    _gameEntry = null;
-                }
-                success &= await SystemCenter.Instance.DisposeAsync();
-                return success;
-            }
-            finally
-            {
-                _startupCts?.Dispose();
-                _startupCts = null;
                 _state = RuntimeState.Idle;
             }
+            else
+            {
+                RequestStop();
+            }
         }
 
-        internal void EnterErrorState(FrameworkErrorCode code)
+        private void RequestStop()
         {
-            if (_state != RuntimeState.ShuttingDown)
+            if (_state != RuntimeState.Error)
             {
-                _state = RuntimeState.Error;
-                LLog.Error("Enter <ErrorState>, please check log.");
+                _state = RuntimeState.Stopping;
             }
+            CancelLifetime();
+            _stopRunning?.TrySetResult();
+        }
 
-            FrameworkError(code, "Framework error");
+        private void CancelLifetime()
+        {
+            try
+            {
+                _lifetime.Cancel();
+            }
+            catch (System.AggregateException ex)
+            {
+                Debug.LogException(ex);
+            }
+        }
+
+        internal void OnFrameError(string message)
+        {
+            var starting = _state == RuntimeState.Starting;
+            _state = RuntimeState.Error;
+            if (starting)
+            {
+                CancelLifetime();
+            }
+            LiteUtils.SafeInvoke(OnFrameworkError, FrameworkErrorCode.Unknown, message);
         }
 
         public void Tick(float deltaTime)
@@ -229,18 +207,14 @@ namespace LiteQuark.Runtime
                 return;
             }
 
-            if (_restartWhenNextFrame)
+            if (_state == RuntimeState.Running && _restartRequested)
             {
-                _restartWhenNextFrame = false;
-
-                if (_state == RuntimeState.Running)
-                {
-                    RestartRuntime().Forget();
-                    return;
-                }
+                Debug.ClearDeveloperConsole();
+                RequestStop();
+                return;
             }
 
-            var isShuttingDown = _state == RuntimeState.ShuttingDown;
+            var isShuttingDown = _state == RuntimeState.Stopping;
 
             if (IsPause && !isShuttingDown)
             {
@@ -249,23 +223,21 @@ namespace LiteQuark.Runtime
 
             LiteTime.UnscaledDeltaTime = Time.unscaledDeltaTime;
 
-#if UNITY_EDITOR
-            var tickDeltaTime = deltaTime * _setting.Common.TimeScale;
-#else
-            var tickDeltaTime = deltaTime;
-#endif
-
             if (isShuttingDown)
             {
-                tickDeltaTime = LiteTime.UnscaledDeltaTime;
+                deltaTime = LiteTime.UnscaledDeltaTime;
             }
-
-            LiteTime.DeltaTime = tickDeltaTime;
-
-            SystemCenter.Instance.Tick(tickDeltaTime);
+#if UNITY_EDITOR
+            else
+            {
+                deltaTime *= _setting.Common.TimeScale;
+            }
+#endif
+            LiteTime.DeltaTime = deltaTime;
+            SystemCenter.Instance.Tick(deltaTime);
             if (_state == RuntimeState.Running && _gameEntry is ITick tick)
             {
-                tick.Tick(tickDeltaTime);
+                tick.Tick(deltaTime);
             }
             if (CanLateTick)
             {
@@ -322,25 +294,9 @@ namespace LiteQuark.Runtime
 
         public void Restart()
         {
-            if (_state == RuntimeState.ShuttingDown)
+            if (_state == RuntimeState.Running)
             {
-                return;
-            }
-
-            if (_state != RuntimeState.Running)
-            {
-                throw new System.InvalidOperationException($"Cannot restart runtime in state {_state}.");
-            }
-
-            _restartWhenNextFrame = true;
-        }
-
-        private async UniTask RestartRuntime()
-        {
-            Debug.ClearDeveloperConsole();
-            if (await Shutdown(true) && !_quitRequested)
-            {
-                Startup(Launcher, _useLauncherSettings ? null : _setting);
+                _restartRequested = true;
             }
         }
 

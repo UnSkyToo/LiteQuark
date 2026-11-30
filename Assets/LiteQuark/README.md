@@ -32,14 +32,14 @@ public sealed class GameEntry : IGameEntry
 - **Release**：编辑默认值、共享字段、游戏入口及 **System List**。每个条目保存自己的设置；禁用保留设置，重排时设置随条目移动。新增或更换配置类型时使用 **Create Settings** / **Replace Settings**。替换会使用新类型的默认值，可用 Undo 恢复。
 - **Development**：显示生效值；普通字段和列表结构只读。展开条目或数组元素后，可对 `BuildValue<T>` 勾选 **Override**；取消即恢复继承，已填的覆盖值会保留。`false`、`0`、空字符串和 `LogLevel.None` 都可以是有效覆盖值。
 
-资源模式、CDN、日志与异常抛出策略支持覆盖；自定义设置的 `BuildValue<T>` 字段用 `Resolve(LiteRuntime.Setting.Environment)` 取值。每次启动或重启从 Launcher 解析独立的 `LiteRuntime.Setting`，场景对象引用保持原对象；显式传给 `Startup(launcher, setting)` 的配置由重启沿用。
+资源模式、CDN、日志与异常抛出策略支持覆盖。自定义设置的 `BuildValue<T>` 字段用 `Resolve(LiteRuntime.Setting.Environment)` 取值。每次启动或重启从 Launcher 解析独立的 `LiteRuntime.Setting`，场景对象引用保持原对象。
 
 ## 生命周期与注册
 
-- **启动**：`LiteLauncher` 自动驱动；自定义集成可在 Idle 调用 `LiteRuntime.Instance.Startup(launcher)`。内置系统按 `Log → Event → Timer → Task → Asset → ObjectPool → Action` 初始化，随后按 **System List** 顺序初始化启用的扩展系统（同类型一次），最后初始化可选的游戏入口。业务在 `IGameEntry.Initialize` 或之后获取系统。
-- **失败与取消**：初始化共享启动 token，应传给实际异步操作。启动中关闭会取消 token 并等待初始化退出。失败或取消会释放部分初始化的对象，再逆序释放已初始化的系统；重试须等清理回到 Idle。
-- **关闭**：停止提交新工作并 `await LiteRuntime.Instance.Shutdown()`，运行期进入 Error 后也可调用。框架先释放游戏入口，再逆序释放系统；单个释放错误会记录，清理继续。`DisposeAsync()` 须支持部分初始化，可等待尚未关闭的 Timer、Task 或 PlayerLoop，不能等待本系统的 Tick。关闭中不要重复调用；退出可能中断异步清理，必要数据应提前保存。
-- **重启**：`Restart()` 在 Running 受理，下一帧执行，重复请求合并；ShuttingDown 忽略请求，其余状态抛 `InvalidOperationException`。运行中途发生错误或开始关闭会放弃待执行的请求；重启清理失败或遇到退出会停在 Idle。重启后重新获取系统。业务场景的退场责任见 [Asset 系统关闭](Runtime/Asset/README.md#系统关闭)。
+- **启动**由 `LiteLauncher` 驱动。内置系统按 `Log → Event → Timer → Task → Asset → ObjectPool → Action` 初始化，随后按 **System List** 顺序初始化启用的扩展系统（同类型一次），最后初始化可选的游戏入口。业务在 `IGameEntry.Initialize` 或之后获取系统。将启动 token 传给实际异步操作，以便退出时取消。
+- **重启**使用 `LiteRuntime.Instance.Restart()`。仅在 Running 受理，下一帧执行，多次请求合并，其他阶段忽略。清理成功后才启动下一轮，期间退出会取消重启。重启后重新获取系统。业务场景的退场责任见 [Asset 系统关闭](Runtime/Asset/README.md#系统关闭)。
+- **关闭**由框架在重启或应用退出时执行。先释放游戏入口，再逆序释放系统。取消回调或单个释放操作抛出的异常会被记录，后续清理继续。`DisposeAsync()` 须支持部分初始化。正常关闭可等待尚存的 Timer、Task 或 PlayerLoop，不能等待本系统的 Tick。退出可能中断异步清理，必要数据应提前保存。
+- **故障**可在 Launcher Inspector 查看。初始化失败会回滚已创建的对象并停在 Error。首个传播到 Launcher 的帧更新异常会保留原始堆栈，停止框架 Tick 和 LateTick，即使普通日志已关闭也可见。退场中发生帧故障时，已经在等待框架 Tick 的清理也会停住。必须在故障后完成的清理应从一开始就使用 Unity PlayerLoop（如 `UniTask.NextFrame()`）或独立的原生完成回调。重新进入 Play 或重开应用可恢复运行。
 
 | 扩展点 | 约定 |
 | --- | --- |

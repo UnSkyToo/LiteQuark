@@ -67,19 +67,8 @@ namespace LiteQuark.Editor
             await Wait(() => next.IsDone, "Scene reload after its owner releases it");
             Check(next.Result.HasValue, "Released scene path reloads: " + next.Error?.Message);
             var reloaded = next.Result.Value;
-            try
-            {
-                await runtime.Shutdown();
-                Check(runtime.State == LiteRuntime.RuntimeState.Idle && reloaded.isLoaded,
-                    "Explicit Shutdown also completes with a delivered scene still loaded.");
-                next.Dispose();
-                await Wait(() => !reloaded.isLoaded, "Owner unloads its scene after Shutdown");
-            }
-            finally
-            {
-                if (runtime.State == LiteRuntime.RuntimeState.Idle) runtime.Startup(launcher);
-            }
-            await Wait(() => runtime.State == LiteRuntime.RuntimeState.Running, "Fixture Runtime is running");
+            next.Dispose();
+            await Wait(() => !reloaded.isLoaded, "Owner unloads the replacement scene");
         }
 
         private static async UniTask SceneFailureRetry()

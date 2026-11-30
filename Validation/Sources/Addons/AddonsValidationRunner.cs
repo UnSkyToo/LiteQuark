@@ -33,7 +33,7 @@ namespace LiteQuark.Editor
             await Run("addons/config-reload", ConfigReload, "ConfigSystem: error loading");
             await Run("addons/config-formats", ConfigFormats);
             await Run("addons/config-close", ConfigClose);
-            await Run("addons/restart-ui", RuntimeRestartPendingUI, "Enter <ErrorState>", "FrameworkError: Unknown, Framework error");
+            await Run("addons/restart-ui", RuntimeRestartPendingUI);
         }
 
         private sealed class AssetScope : IDisposable

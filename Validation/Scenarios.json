@@ -77,6 +77,7 @@
                 "tasks/settings-profiles",
                 "tasks/launcher-settings",
                 "tasks/late-tick",
+                "tasks/frame-error",
                 "tasks/restart",
                 "tasks/shutdown-failure",
                 "tasks/demo-stop",

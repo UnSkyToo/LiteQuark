@@ -166,7 +166,7 @@ namespace LiteQuark.Editor
                 const string battleScene = "Assets/LiteBattle/Resources/Scenes/LiteNexusEditorScene.unity";
                 await EditorSceneManager.LoadSceneAsyncInPlayMode(battleScene, new LoadSceneParameters(LoadSceneMode.Additive)).ToUniTask();
                 await RunCaseAsync("tasks/battle-entry", _ => BattleGameEntry());
-                await LiteRuntime.Instance.Shutdown();
+                await ValidationEnvironment.QuitRuntime();
                 UnityEngine.Object.Destroy(LiteRuntime.Instance.Launcher.gameObject);
                 await SceneManager.UnloadSceneAsync(SceneManager.GetSceneByPath(battleScene)).ToUniTask();
 
@@ -185,7 +185,7 @@ namespace LiteQuark.Editor
                 await RunTaskCase("tasks/terminal", TerminalContract, "Validation execution failure");
                 await RunTaskCaseAsync("tasks/coroutine-child", FlowParent);
                 await RunTaskCaseAsync("tasks/download-result", WebGetSnapshots, "task-snapshot-missing.bin");
-                await RunTaskCaseAsync("tasks/download-retry", WebGetRetries, "UnityWebGetRequestTask failed:", "Enter <ErrorState>", "FrameworkError: Unknown");
+                await RunTaskCaseAsync("tasks/download-retry", WebGetRetries, "UnityWebGetRequestTask failed:");
                 await RunCaseAsync("tasks/timer-control", TimerValidation.Exercise);
                 await RunCaseAsync("tasks/action-cancel", ActionValidation.Exercise);
                 await RunCaseAsync("tasks/event-scope", result =>
@@ -205,20 +205,17 @@ namespace LiteQuark.Editor
                 }, expectedErrors: new[]
                 {
                     $"Initialize {typeof(ShutdownSystemTwo).AssemblyQualifiedName} failed",
-                    "InjectedValidation runtime initialization", "Enter <ErrorState>", "FrameworkError: Startup"
+                    "InjectedValidation runtime initialization", CancellationFailure
                 });
-                await RunCaseAsync("tasks/ordered-shutdown", _ => RuntimeShutdownOrder(), expectedErrors: new[] { "FrameworkError: Unknown" });
+                await RunCaseAsync("tasks/ordered-shutdown", _ => RuntimeShutdownOrder());
                 await RunCaseAsync("tasks/settings-profiles", _ => RuntimeSettingsProfiles(), expectedErrors: new[] { LogProbePrefix });
                 await RunCaseAsync("tasks/late-tick", _ => RuntimeLateTick());
+                await RunCaseAsync("tasks/frame-error", _ => RuntimeFrameErrors(), expectedErrors: new[] { "InjectedValidation frame error", CancellationFailure });
                 await RunCaseAsync("tasks/restart", async _ =>
                 {
                     await RuntimeRestartStates();
                     await RuntimeRestartRequests();
-                }, expectedErrors: new[]
-                {
-                    "Enter <ErrorState>", "FrameworkError: Startup", "FrameworkError: Unknown",
-                    "Cannot restart runtime in state Error.", $"Initialize {typeof(ShutdownSystemTwo).AssemblyQualifiedName} failed"
-                });
+                }, expectedErrors: new[] { CancellationFailure });
                 await RunCaseAsync("tasks/shutdown-failure", _ => RuntimeShutdownFailure(), expectedErrors: new[] { "InjectedValidation partial system disposal" });
             }
             catch (Exception ex)

@@ -14,7 +14,7 @@ namespace LiteQuark.Editor
     {
         private sealed class RestartFixture
         {
-            internal readonly LiteSetting OriginalSetting = LiteRuntime.Setting;
+            internal readonly LiteLauncherSettings OriginalSetting = LiteRuntime.Instance.Launcher.Settings;
             internal readonly GameObject Camera = new("RestartUICamera", typeof(Camera));
             internal readonly string Scratch = Path.Combine(Root, "Scratch", "restart_" + Guid.NewGuid().ToString("N"));
             internal readonly List<string> Events = new();
@@ -143,9 +143,9 @@ namespace LiteQuark.Editor
                     new BundleInfo(2, "a.ab", new[] { PrefabPath }, new[] { "b.ab" })
                 });
                 File.WriteAllBytes(Path.Combine(content, AppUtils.GetVersionFileName()), pack.ToBinaryData());
-                var setting = new LiteSetting();
+                var setting = new LiteLauncherSettings();
                 setting.Log.ShowLogViewer = true;
-                setting.Asset.BundleMode = BundleLoadMode.Remote;
+                setting.Asset.BundleModeByBuild = new BuildValue<BundleLoadMode>(BundleLoadMode.Remote);
                 setting.Asset.BundleRemoteUri = new Uri(fixture.Scratch + Path.DirectorySeparatorChar).AbsoluteUri;
                 setting.Asset.DisableUnityWebCache = true;
                 setting.Asset.TaskConcurrencyLimit = 1;
@@ -157,9 +157,10 @@ namespace LiteQuark.Editor
                 });
                 setting.GameEntry = typeof(RestartEntryProbe).AssemblyQualifiedName;
 
-                await runtime.Shutdown();
+                await ValidationEnvironment.QuitRuntime();
                 _restartFixture = fixture;
-                runtime.Startup(runtime.Launcher, setting);
+                runtime.Launcher.Settings = setting;
+                runtime.Startup(runtime.Launcher);
                 await WaitWithoutLoaderTick(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restart fixture startup");
                 var oldSystems = Get<List<ISystem>>(SystemCenter.Instance, "_systemList").ToArray();
                 var oldUI = LiteRuntime.Get<UISystem>();
@@ -193,7 +194,7 @@ namespace LiteQuark.Editor
                 fixture.RequestRestart = true;
                 await WaitWithoutLoaderTick(() => fixture.Events.Contains("system 1 disposing"), "Business Restart reaches asynchronous system disposal");
                 Check(fixture.Events.SequenceEqual(new[] { "system 1 constructed", "entry 1 initialized", "entry 1 restart requested", "entry 1 disposed", "system 1 disposing" }) &&
-                    runtime.State == LiteRuntime.RuntimeState.ShuttingDown && pending.Status == UniTaskStatus.Canceled && assetTask.State == TaskState.Pending,
+                    runtime.State == LiteRuntime.RuntimeState.Stopping && pending.Status == UniTaskStatus.Canceled && assetTask.State == TaskState.Pending,
                     "A real entry Tick calls public Restart; Runtime releases the entry and cancels UI before waiting for the next system.");
                 var cancelled = false;
                 try { await pending; } catch (OperationCanceledException) { cancelled = true; }
@@ -205,7 +206,7 @@ namespace LiteQuark.Editor
                 await UniTask.NextFrame();
                 Check(assetTask.State == TaskState.Succeeded && entry.Asset is GameObject && Get<int>(entry, "_refCount") == 0 && opened.Count == 0,
                     "The cancelled UI rejects an actual late successful prefab result and returns its lease without calling OnOpen.");
-                Check(runtime.State == LiteRuntime.RuntimeState.ShuttingDown && fixture.Systems.Count == 1 && fixture.Entries.Count == 1 && oldRoot == null,
+                Check(runtime.State == LiteRuntime.RuntimeState.Stopping && fixture.Systems.Count == 1 && fixture.Entries.Count == 1 && oldRoot == null,
                     "Old Canvas destruction completes while the outstanding system disposal still prevents any new round.");
 
                 fixture.DisposeGate.TrySetResult();
@@ -249,15 +250,12 @@ namespace LiteQuark.Editor
                     "Restart replaces the previous log viewer with one active console.");
                 Check(oldRoot == null && roots.Length == 1 && roots[0] == newRoot && opened.Count == 1 && fixture.Entries[0].TicksAfterDispose == 0,
                     "After delayed destruction, only the new round's Canvas root remains and the old round stays inactive.");
-                runtime.EnterErrorState(FrameworkErrorCode.Unknown);
-                Check(runtime.State == LiteRuntime.RuntimeState.Error,
-                    "A running generation can enter Error before fixture teardown.");
             }
             catch (Exception ex) { fixture.CaptureFailure(ex); }
             finally { await FinishRestartFixture(fixture); }
             Check(fixture.CleanupShutdownCalls == 1 && fixture.BaselineStartups == 1 &&
-                runtime.State == LiteRuntime.RuntimeState.Running && ReferenceEquals(LiteRuntime.Setting, fixture.OriginalSetting),
-                "Fixture cleanup closes an ordinary Error once and restores the original running configuration.");
+                runtime.State == LiteRuntime.RuntimeState.Running && ReferenceEquals(runtime.Launcher.Settings, fixture.OriginalSetting),
+                "Fixture cleanup closes the replacement and restores the original running configuration.");
         }
 
         private static async UniTask FinishRestartFixture(RestartFixture fixture)
@@ -274,12 +272,12 @@ namespace LiteQuark.Editor
             Clean(() => fixture.DisposeGate.TrySetResult());
             try
             {
-                if (runtime.State == LiteRuntime.RuntimeState.ShuttingDown)
-                    await WaitWithoutLoaderTick(() => runtime.State != LiteRuntime.RuntimeState.ShuttingDown, "Restart fixture leaves shutdown");
+                if (runtime.State == LiteRuntime.RuntimeState.Stopping)
+                    await WaitWithoutLoaderTick(() => runtime.State != LiteRuntime.RuntimeState.Stopping, "Restart fixture leaves shutdown");
                 if (runtime.State != LiteRuntime.RuntimeState.Idle)
                 {
                     fixture.CleanupShutdownCalls++;
-                    await runtime.Shutdown();
+                    await ValidationEnvironment.QuitRuntime();
                 }
                 await WaitWithoutLoaderTick(() => !UnityEngine.Object.FindObjectsOfType<RectTransform>(true).Any(root => root.parent == null && root.name == "Canvas"),
                     "Restart fixture Canvas cleanup");
@@ -303,7 +301,8 @@ namespace LiteQuark.Editor
                 try
                 {
                     fixture.BaselineStartups++;
-                    runtime.Startup(runtime.Launcher, fixture.OriginalSetting);
+                    runtime.Launcher.Settings = fixture.OriginalSetting;
+                    runtime.Startup(runtime.Launcher);
                     await WaitWithoutLoaderTick(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restore baseline Runtime after restart fixture");
                 }
                 catch (Exception ex) { fixture.Errors.Add(ex); }
