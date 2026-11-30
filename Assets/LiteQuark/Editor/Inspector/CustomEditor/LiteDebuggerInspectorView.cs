@@ -191,19 +191,11 @@ namespace LiteQuark.Editor
             timerList.Foreach(DrawOneTimer, EditorGUI.indentLevel);
         }
 
-        private void DrawOneTimer(ITimer timer, int indent)
+        private void DrawOneTimer(BaseTimer timer, int indent)
         {
             using (new IndentLevelScope(indent))
             {
-                var timerName = string.Empty;
-                if (timer is BaseObject baseObj)
-                {
-                    timerName = baseObj.DebugName;
-                }
-                else
-                {
-                    timerName = $"Timer {timer.ID}";
-                }
+                var timerName = timer.DebugName;
 
                 if (timer.IsPaused)
                 {

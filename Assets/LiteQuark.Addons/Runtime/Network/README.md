@@ -67,4 +67,4 @@ POST/PUT 的对象通过 LitJson 编码；泛型响应通过 `UnityEngine.JsonUt
 - 已经进入的拦截器和调用方续体可能在重启后返回。框架阻止后续拦截器和发送；业务须避免旧续体或已排队的进度通知更新新会话。
 - Abort 只终止本地传输，不撤销服务端已经执行的写入。必须取得结果的请求应由业务在 Shutdown 前等待；必要的保存不要依赖应用退出时的跨帧关闭。
 
-`INetworkChannel`、`IProtocolCodec` 是独立接口，当前未接入 `NetworkSystem`。Addons 内置 HTTP 客户端，没有提供 TCP／WebSocket 通道实现。详见 [HttpClient.cs](Http/HttpClient.cs)、[请求](Http/HttpRequest.cs) 和 [响应](Http/HttpResponse.cs)。
+HTTP 客户端的完整接口见 [HttpClient.cs](Http/HttpClient.cs)、[请求](Http/HttpRequest.cs) 和 [响应](Http/HttpResponse.cs)。

@@ -1,6 +1,6 @@
 namespace LiteQuark.Runtime
 {
-    public interface ITimer : ITick
+    public interface ITimer
     {
         ulong ID { get; }
         bool IsDone { get; }

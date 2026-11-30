@@ -35,7 +35,7 @@ namespace LiteQuark.Runtime
             _time = 0;
         }
 
-        public void Tick(float deltaTime)
+        internal void Tick(float deltaTime)
         {
             if (_isPaused || IsDone)
             {

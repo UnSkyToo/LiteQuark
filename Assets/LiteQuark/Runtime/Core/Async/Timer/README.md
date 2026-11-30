@@ -1,6 +1,6 @@
 # TimerSystem 定时器
 
-通过 `LiteRuntime.Timer` 创建定时器，返回 `ITimer`。定时器由框架 Tick 驱动，默认使用缩放后的时间。
+通过 `LiteRuntime.Timer` 创建定时器，返回的 `ITimer` 用于查询状态、暂停、恢复和取消。框架统一推进计时，默认使用缩放后的时间。
 
 ## 常用操作
 

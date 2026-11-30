@@ -10,7 +10,7 @@ namespace LiteQuark.Runtime
         public const int RepeatCountForever = -1;
 
         private readonly float _frameInterval = 0.01f;
-        private readonly SafeList<ITimer> _timerList = new();
+        private readonly SafeList<BaseTimer> _timerList = new();
 
         public TimerSystem()
         {
@@ -140,7 +140,7 @@ namespace LiteQuark.Runtime
             }
         }
 
-        internal SafeList<ITimer> GetTimerList()
+        internal SafeList<BaseTimer> GetTimerList()
         {
             return _timerList;
         }
