@@ -74,7 +74,9 @@ UI、Audio、Effect、Network、Data、Config 属于 `LiteQuark.Addons`；安装
 
 默认资源根目录为 `Assets/StandaloneAssets`。保留 Handle 直到用完资源、实例或场景，再调用 `Dispose()`。加载模式、寻址和部署规则见 [Asset 指南](Runtime/Asset/README.md)。
 
-安装目标平台的 Unity 构建支持后，通过 `Lite > Builder` 或 [命令行入口](Editor/Builder/ProjectBuilderCommandLine.cs) 构建。`-copyToStreaming true` 会替换 `Assets/StreamingAssets/LiteQuark`；构建准备还可能修改项目设置。
+安装目标平台的 Unity 构建支持后，通过 `Lite > Builder` 或 [命令行入口](Editor/Builder/ProjectBuilderCommandLine.cs) 构建。App 构建支持 Android 和 iOS。先在 Build Settings 切到目标平台并等待编译完成，再点击 Build。命令行用 Unity 的 `-buildTarget` 选择活动平台，同时用 Builder 的 `-target` 指定相同目标，例如 `-buildTarget Android -target Android -enableApp true`。App 目标无效、平台不匹配、Player 构建失败或取消时，CLI 返回退出码 1。
+
+单独构建资源可使用其他目标。`-copyToStreaming true` 会替换 `Assets/StreamingAssets/LiteQuark`，构建准备还可能修改项目设置。
 
 ## 通用路径与文件操作
 

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using LiteQuark.Runtime;
@@ -29,6 +30,8 @@ namespace LiteQuark.Editor
                 ProductName = PlayerSettings.productName
             }, null);
             var builder = new ProjectBuilder();
+            var projectCallbacks = new List<ProjectBuildReport?>();
+            config.CustomConfig.Data[nameof(IncrementalPublishValidation)] = projectCallbacks;
 
             MoveFolder(Source, savedSource);
             try
@@ -57,6 +60,8 @@ namespace LiteQuark.Editor
                 }
 
                 var first = Build("A");
+                Check(projectCallbacks.Count == 2 && !projectCallbacks[0].HasValue && projectCallbacks[1]?.IsSuccess == true &&
+                    !string.IsNullOrEmpty(projectCallbacks[1]?.EndTime), "A successful build sends Pre then Post with the completed report.");
                 config.ResConfig.IncrementalBuild = true;
                 Check(Build("A") == first, "Unchanged input retains the published hash.");
                 var output = builder.GetResOutputPath();
@@ -93,11 +98,29 @@ namespace LiteQuark.Editor
                 }
                 Check(Build("A") == first, "Reverting content republishes the original hash.");
 
+                File.WriteAllText(marker, "previous copy");
+                config.AppConfig.Enable = true;
+                projectCallbacks.Clear();
+                PlayerSettings.bundleVersion = "0.0.9002";
+                var unsupported = builder.Build(config);
+                Check(!unsupported.IsSuccess && unsupported.ErrorInfo.Contains(target.ToString()) &&
+                    PlayerSettings.bundleVersion == "0.0.9002" && File.Exists(marker),
+                    "An unsupported App target preserves the project version and streaming copy.");
+                var android = new ProjectBuildConfig(BuildTarget.Android, config.Version, config.ResConfig, config.AppConfig, config.CustomConfig);
+                var mismatch = builder.Build(android);
+                Check(!mismatch.IsSuccess && mismatch.ErrorInfo.Contains(target.ToString()) &&
+                    mismatch.ErrorInfo.Contains("Build Settings") && mismatch.ErrorInfo.Contains("-buildTarget Android") &&
+                    EditorUserBuildSettings.activeBuildTarget == target && PlayerSettings.bundleVersion == "0.0.9002" && File.Exists(marker),
+                    "An Android App request from the desktop editor reports how to switch, preserving the active target, version and streaming copy.");
+                Check(projectCallbacks.Count == 0, "Both rejected App targets skip Pre and Post project callbacks.");
+                config.AppConfig.Enable = false;
+
                 // Unity rejects a scene and a text asset assigned to the same bundle.
                 Check(EditorSceneManager.SaveScene(SceneManager.GetActiveScene(), Source + "/Items/invalid.unity", true),
                     "The invalid bundle contains a scene alongside the text asset.");
-                File.WriteAllText(marker, "previous copy");
                 var failed = builder.Build(config);
+                Check(projectCallbacks.Count == 2 && !projectCallbacks[0].HasValue && projectCallbacks[1].Equals(failed),
+                    "A failed build step sends Pre then Post with the same report returned to the caller.");
                 Check(!failed.IsSuccess && failed.ErrorInfo.Contains("BuildAssetBundles returned no manifest") &&
                     File.Exists(Path.Combine(failed.OutputResPath, first)) && File.Exists(marker),
                     "A failed native build retains the previous publication and skips the streaming copy.");

@@ -16,59 +16,33 @@ namespace LiteQuark.Editor
             var outputPath = builder.GetAppOutputPath();
             System.IO.Directory.CreateDirectory(outputPath);
 
-            switch (builder.Target)
+            var outputName = builder.Target == BuildTarget.Android ? GetAndroidFileName(builder) : builder.GetIOSWorkspaceName();
+            var options = new BuildPlayerOptions
             {
-                case BuildTarget.Android:
-                    BuildAndroid(builder);
-                    break;
-                case BuildTarget.iOS:
-                    BuildIOS(builder);
-                    break;
-                default:
-                    builder.LogError($"unsupported platform : {builder.Target}");
-                    break;
+                target = builder.Target,
+                targetGroup = BuildPipeline.GetBuildTargetGroup(builder.Target),
+                options = builder.AppConfig.Options,
+                locationPathName = $"{outputPath}/{outputName}",
+                scenes = builder.GetBuildSceneList()
+            };
+
+            var report = BuildPipeline.BuildPlayer(options);
+            if (report == null)
+            {
+                throw new InvalidOperationException($"BuildPlayer returned no report for {builder.Target}.");
             }
+            if (report.summary.result != BuildResult.Succeeded)
+            {
+                throw new InvalidOperationException($"BuildPlayer for {builder.Target} ended with {report.summary.result}. {report.SummarizeErrors()}");
+            }
+
+            AssetDatabase.Refresh();
         }
 
-        private void BuildAndroid(ProjectBuilder builder)
+        private static string GetAndroidFileName(ProjectBuilder builder)
         {
             var time = DateTime.Now;
-            var apkName = $"{builder.GetLegalProductName()}_Android_{(builder.AppConfig.IsDevelopmentBuild ? "Debug" : "Release")}_{builder.Version}_{builder.AppConfig.BuildCode}_{time.Month:00}{time.Day:00}_{time.Hour:00}{time.Minute:00}.{(builder.AppConfig.IsAAB ? "aab" : "apk")}";
-
-            var buildSetting = new BuildPlayerOptions();
-            buildSetting.target = BuildTarget.Android;
-            buildSetting.targetGroup = BuildTargetGroup.Android;
-            buildSetting.options = builder.AppConfig.Options;
-            buildSetting.locationPathName = $"{builder.GetAppOutputPath()}/{apkName}";
-            buildSetting.scenes = builder.GetBuildSceneList();
-
-            var report = BuildPipeline.BuildPlayer(buildSetting);
-
-            if (report.summary.result == BuildResult.Failed)
-            {
-                builder.LogError("Build App Failed");
-            }
-
-            AssetDatabase.Refresh();
-        }
-
-        private void BuildIOS(ProjectBuilder builder)
-        {
-            var buildSetting = new BuildPlayerOptions();
-            buildSetting.target = BuildTarget.iOS;
-            buildSetting.targetGroup = BuildTargetGroup.iOS;
-            buildSetting.options = builder.AppConfig.Options;
-            buildSetting.locationPathName = $"{builder.GetAppOutputPath()}/{builder.GetIOSWorkspaceName()}";
-            buildSetting.scenes = builder.GetBuildSceneList();
-
-            var report = BuildPipeline.BuildPlayer(buildSetting);
-
-            if (report.summary.result == BuildResult.Failed)
-            {
-                builder.LogError("Build App Failed");
-            }
-
-            AssetDatabase.Refresh();
+            return $"{builder.GetLegalProductName()}_Android_{(builder.AppConfig.IsDevelopmentBuild ? "Debug" : "Release")}_{builder.Version}_{builder.AppConfig.BuildCode}_{time.Month:00}{time.Day:00}_{time.Hour:00}{time.Minute:00}.{(builder.AppConfig.IsAAB ? "aab" : "apk")}";
         }
     }
 }

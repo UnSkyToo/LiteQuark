@@ -119,7 +119,7 @@ namespace LiteQuark.Editor
             var buildCfg = new ProjectBuildConfig(_target, _version, _resCfg, _appCfg, _customCfg);
             var buildReport = new ProjectBuilder().Build(buildCfg);
 
-            var resultMsg = buildReport.IsSuccess ? "Build Success" : "Build Failed";
+            var resultMsg = buildReport.IsSuccess ? "Build Success" : $"Build Failed\n{buildReport.ErrorInfo}";
             var timeMsg = $"Time : {buildReport.ElapsedSeconds:0.00}s";
 
             if (EditorUtility.DisplayDialog("Project Builder", $"{resultMsg}\n{timeMsg}", "Confirm"))

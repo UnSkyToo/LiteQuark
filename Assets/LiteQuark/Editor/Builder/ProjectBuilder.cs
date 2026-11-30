@@ -44,10 +44,10 @@ namespace LiteQuark.Editor
 
             stepList.Add(new BuilderConfigureStep());
 
-            var resStep = GenerateResBuildStep(ResConfig);
+            var resStep = GenerateResBuildStep(config.ResConfig);
             stepList.AddRange(resStep);
 
-            var appStep = GenerateAppBuildStep(AppConfig);
+            var appStep = GenerateAppBuildStep(config.AppConfig);
             stepList.AddRange(appStep);
 
             return stepList.ToArray();
@@ -102,10 +102,38 @@ namespace LiteQuark.Editor
             stopwatch.Start();
 
             Log("Start build");
-            string error = null;
             var buildReport = new ProjectBuildReport();
             buildReport.StartTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
 
+            buildReport.ErrorInfo = ProjectBuilderUtils.GetAppTargetError(Target, AppConfig.Enable);
+            var passedPreflight = buildReport.ErrorInfo == null;
+            if (passedPreflight)
+            {
+                buildReport.ErrorInfo = ExecuteSteps(stepList);
+            }
+            else
+            {
+                LogError(buildReport.ErrorInfo);
+            }
+
+            stopwatch.Stop();
+            buildReport.IsSuccess = buildReport.ErrorInfo == null;
+            Log($"Complete build {(buildReport.IsSuccess ? "success" : $"failed({buildReport.ErrorInfo})")} with {stopwatch.ElapsedMilliseconds / 1000f}s.");
+            buildReport.ElapsedSeconds = stopwatch.ElapsedMilliseconds / 1000f;
+            buildReport.OutputRootPath = GetRootOutputPath();
+            buildReport.OutputResPath = GetResOutputPath();
+            buildReport.OutputAppPath = GetAppOutputPath();
+            buildReport.EndTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
+
+            if (passedPreflight)
+            {
+                PostProjectCallback(buildReport);
+            }
+            return buildReport;
+        }
+
+        private string ExecuteSteps(IBuildStep[] stepList)
+        {
             PlayerSettings.bundleVersion = Version;
 
             PreProjectCallback();
@@ -115,6 +143,7 @@ namespace LiteQuark.Editor
                 var sw = new Stopwatch();
                 sw.Start();
                 Log($"<{step.Name}> start.");
+                string error = null;
                 try
                 {
                     PreStepCallback(step.GetType(), step.Name);
@@ -123,33 +152,15 @@ namespace LiteQuark.Editor
                 }
                 catch (Exception ex)
                 {
-                    buildReport.ErrorInfo = $"{step.Name} error{Environment.NewLine}{ex.Message}";
-                    LogError(buildReport.ErrorInfo);
-                    error = ex.Message;
+                    error = $"{step.Name} error{Environment.NewLine}{ex.Message}";
+                    LogError(error);
                 }
 
                 sw.Stop();
-                Log($"<{step.Name}> over. status: {(string.IsNullOrEmpty(error) ? "success" : "failed")} with {sw.ElapsedMilliseconds / 1000f}s.");
-                if (!string.IsNullOrEmpty(error))
-                {
-                    break;
-                }
+                Log($"<{step.Name}> over. status: {(error == null ? "success" : "failed")} with {sw.ElapsedMilliseconds / 1000f}s.");
+                if (error != null) return error;
             }
-
-            stopwatch.Stop();
-            var isSuccess = string.IsNullOrEmpty(error);
-            Log($"Complete build {(isSuccess ? "success" : $"failed({error})")} with {stopwatch.ElapsedMilliseconds / 1000f}s.");
-
-            buildReport.IsSuccess = isSuccess;
-            buildReport.ElapsedSeconds = stopwatch.ElapsedMilliseconds / 1000f;
-            buildReport.OutputRootPath = GetRootOutputPath();
-            buildReport.OutputResPath = GetResOutputPath();
-            buildReport.OutputAppPath = GetAppOutputPath();
-            buildReport.EndTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
-
-            PostProjectCallback(buildReport);
-
-            return buildReport;
+            return null;
         }
 
         private void PreProjectCallback()

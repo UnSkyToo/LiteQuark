@@ -7,7 +7,8 @@ namespace LiteQuark.Editor
 {
     /// <summary>Unity batch-mode build entry point for <c>-executeMethod</c>.</summary>
     /// <remarks>
-    /// <para><c>-target</c> is required and takes a <see cref="BuildTarget"/> name. Application builds support Android and iOS.</para>
+    /// <para><c>-target</c> is required and takes a <see cref="BuildTarget"/> name. For Android and iOS application builds,
+    /// start Unity with the matching <c>-buildTarget</c> so platform-specific arguments use the correct editor compilation.</para>
     /// <para>Boolean options take <c>true</c> or <c>false</c> and default to <c>false</c>.
     /// <c>-enableApp</c> and <c>-enableRes</c> select the app and resource stages.
     /// <c>-enableCustom</c> sets the custom configuration passed to build callbacks.
@@ -40,6 +41,14 @@ namespace LiteQuark.Editor
                 return false;
             }
 
+            var buildApp = argumentData.GetEnableAppBuild();
+            var targetError = ProjectBuilderUtils.GetAppTargetError(target, buildApp);
+            if (targetError != null)
+            {
+                Debug.LogError(targetError);
+                return false;
+            }
+
             var version = argumentData.GetAppVersion();
 
             var resCfg = new ResBuildConfig
@@ -54,7 +63,7 @@ namespace LiteQuark.Editor
 
             var appCfg = new AppBuildConfig
             {
-                Enable = argumentData.GetEnableAppBuild(),
+                Enable = buildApp,
                 CleanBuildMode = true,
                 Identifier = PlayerSettings.applicationIdentifier,
                 ProductName = PlayerSettings.productName,

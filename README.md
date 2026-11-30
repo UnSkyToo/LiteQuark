@@ -42,6 +42,8 @@ Use `Lite > Builder` with the target's Unity build support installed. For exampl
 & $unityEditor -batchmode -projectPath . -executeMethod LiteQuark.Editor.ProjectBuilderCommandLine.Build -target Android -enableRes true -enableApp false -copyToStreaming true -appVersion 1.0.0 -logFile Logs/build.log
 ```
 
+For Android or iOS Player builds, start Unity with a matching active target, for example `-buildTarget Android -target Android -enableApp true`. In the Editor, switch to the target in Build Settings and wait for compilation before clicking Build.
+
 The build entry exits Unity. `-appVersion` sets the application and resource build version independently of UPM. `-copyToStreaming true` replaces `Assets/StreamingAssets/LiteQuark`; build preparation can also change project settings.
 
 `Lite > Asset` contains **Bundle Viewer**, **Version Viewer**, and the load **Profiler**.

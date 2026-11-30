@@ -22,7 +22,7 @@ namespace LiteQuark.Editor
             {
                 Run("collector/incremental-publish", IncrementalPublishValidation.Validate,
                     "Cannot mark assets and scenes in one AssetBundle", "BuildAssetBundles returned no manifest",
-                    "DryRunBuild cannot publish bundle files");
+                    "DryRunBuild cannot publish bundle files", "App builds support Android and iOS", "App build requested Android");
                 Run("collector/bundle-graph", BundleGraph);
                 Run("collector/cycles", Cycles, "发现循环依赖:");
                 Run("collector/flat-collision", FlatBuildCollision);
@@ -303,6 +303,7 @@ namespace LiteQuark.Editor
 
             public void PreProjectBuild(ProjectBuildConfig config)
             {
+                RecordProjectCallback(config, null);
                 if (AtProject) ChangeRule();
             }
 
@@ -312,7 +313,15 @@ namespace LiteQuark.Editor
             }
 
             public void PostStepBuild(ProjectBuildConfig config, Type stepType, string stepName) { }
-            public void PostProjectBuild(ProjectBuildConfig config, ProjectBuildReport report) { }
+            public void PostProjectBuild(ProjectBuildConfig config, ProjectBuildReport report) => RecordProjectCallback(config, report);
+
+            private static void RecordProjectCallback(ProjectBuildConfig config, ProjectBuildReport? report)
+            {
+                if (config.CustomConfig.Data.GetValueOrDefault(nameof(IncrementalPublishValidation)) is List<ProjectBuildReport?> calls)
+                {
+                    calls.Add(report);
+                }
+            }
 
             private void ChangeRule()
             {

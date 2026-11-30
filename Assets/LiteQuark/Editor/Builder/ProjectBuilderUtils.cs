@@ -8,6 +8,22 @@ namespace LiteQuark.Editor
 {
     internal static class ProjectBuilderUtils
     {
+        internal static string GetAppTargetError(BuildTarget target, bool buildApp)
+        {
+            if (!buildApp) return null;
+
+            var active = EditorUserBuildSettings.activeBuildTarget;
+            if (target is not (BuildTarget.Android or BuildTarget.iOS))
+            {
+                return $"App builds support Android and iOS. Requested target: {target}. Active target: {active}.";
+            }
+            if (target != active)
+            {
+                return $"App build requested {target}, but the active target is {active}. Switch to {target} in Build Settings and wait for compilation, or start Unity with -buildTarget {target}.";
+            }
+            return null;
+        }
+
         internal static void CopyToStreamingAssets(string resPath, bool cleanDestination)
         {
             var destPath = PathUtils.ConcatPath(Application.streamingAssetsPath, LiteConst.Tag);
