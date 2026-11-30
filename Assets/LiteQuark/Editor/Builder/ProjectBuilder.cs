@@ -227,6 +227,11 @@ namespace LiteQuark.Editor
             return $"{GetRootOutputPath()}/Res";
         }
 
+        internal string GetBundleCachePath()
+        {
+            return $"{GetRootOutputPath()}/BundleCache";
+        }
+
         public string GetAppOutputPath()
         {
             return $"{GetRootOutputPath()}/App";

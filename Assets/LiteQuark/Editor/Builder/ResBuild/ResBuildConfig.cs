@@ -16,6 +16,14 @@ namespace LiteQuark.Editor
                                                                BuildAssetBundleOptions.DisableLoadAssetByFileName |
                                                                BuildAssetBundleOptions.DisableLoadAssetByFileNameWithExtension;
 
+        internal void ValidatePublishOptions()
+        {
+            if ((Options & BuildAssetBundleOptions.DryRunBuild) != 0)
+            {
+                throw new System.InvalidOperationException("DryRunBuild cannot publish bundle files. Disable it to build resources.");
+            }
+        }
+
         /// <summary>
         /// Use bundle hashes in published filenames.
         /// </summary>

@@ -37,6 +37,24 @@ namespace LiteQuark.Editor
                 timers.Tick(1f);
                 result.Check(ticks == 1 && completions == 1 && timers.FindTimer(cancelled.ID) == null,
                     "The cancelled timer sends no callbacks and is removed by the next tick.");
+
+                var catchUpTicks = 0;
+                ITimer catchUp = null;
+                catchUp = timers.AddTimer(1f, () => { catchUpTicks++; catchUp.Pause(); }, repeatCount: 3);
+                timers.Tick(3f);
+                result.Check(catchUp.IsPaused && catchUpTicks == 1, "Pausing in a callback stops catch-up within the same tick.");
+
+                var error = new System.InvalidOperationException("Timer callback failed");
+                var attempts = 0;
+                var failed = timers.NextFrame(() => { attempts++; throw error; });
+                var following = timers.NextFrame(() => ticks++);
+                System.Exception observed = null;
+                try { timers.Tick(0f); }
+                catch (System.InvalidOperationException ex) { observed = ex; }
+                result.Check(ReferenceEquals(observed, error) && failed.IsDone, "The callback error propagates and cancels its timer.");
+                timers.Tick(0f);
+                result.Check(attempts == 1 && timers.FindTimer(failed.ID) == null && following.IsDone && ticks == 2,
+                    "The next tick retires the failed timer and runs the following callback.");
             }
             finally
             {

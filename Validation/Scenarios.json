@@ -24,6 +24,7 @@
             "runner": "CollectorValidationRunner",
             "scenarios": [
                 "collector/bundle-graph",
+                "collector/incremental-publish",
                 "collector/cycles",
                 "collector/flat-collision",
                 "collector/settings",

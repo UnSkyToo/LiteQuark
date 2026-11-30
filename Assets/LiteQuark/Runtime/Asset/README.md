@@ -101,7 +101,7 @@ await preload;
 
 收集优先用 `Assets/Editor/ResSetting.asset`，其次查找项目中的 `ResCollectorSetting`，缺失则用默认规则。修改文件夹 Inspector 的 **Individual Bundle** 或使用 Create 菜单可创建设置；浏览、模拟或构建不会自动创建设置。收集发现依赖环会报错。
 
-用 `Lite > Builder` 生成匹配的清单与 Bundle，一起部署到 StreamingAssets 或 CDN。清单读取或解析失败会阻止资源系统启动。旧清单升级见 [CHANGELOG](../../CHANGELOG.md)。`VersionPackInfo` 按以下规则计算物理文件名：
+用 `Lite > Builder` 生成匹配的清单与 Bundle，一起部署到 StreamingAssets 或 CDN。资源发布时须关闭 Unity 的 `DryRunBuild` 选项。Incremental Build 复用同一输出位置的 Unity 构建缓存；每次成功构建的 `Res` 只包含本次清单及其引用的 Bundle。复制到 StreamingAssets 时，Clean Before Copy 控制是否清除目标中的旧文件。清单读取或解析失败会阻止资源系统启动。旧清单升级见 [CHANGELOG](../../CHANGELOG.md)。`VersionPackInfo` 按以下规则计算物理文件名：
 
 | 配置（逻辑名为 ui/icons.ab） | 构建文件名 | 加载文件名 |
 | --- | --- | --- |

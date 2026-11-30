@@ -17,6 +17,8 @@ namespace LiteQuark.Runtime
 
         private AssetHandle<AudioClip> _clipHandle;
         private GameObjectLease _carrierLease;
+        private bool _isPaused;
+        private bool _isStopped;
 
         public AudioObject(AudioType type, string path)
             : base()
@@ -107,6 +109,8 @@ namespace LiteQuark.Runtime
             Source = null;
             _carrierLease = null;
             IsLoaded = false;
+            _isPaused = false;
+            _isStopped = false;
 
             if (source != null)
             {
@@ -126,12 +130,13 @@ namespace LiteQuark.Runtime
 
         public bool IsEnd()
         {
-            if (!IsValid())
+            if (!IsValid() || Source.isPlaying)
             {
                 return false;
             }
 
-            return !Source.isPlaying;
+            var pausedByListener = AudioListener.pause && !Source.ignoreListenerPause;
+            return _isStopped || (!_isPaused && !pausedByListener);
         }
 
         public bool Play()
@@ -141,6 +146,8 @@ namespace LiteQuark.Runtime
                 return false;
             }
 
+            _isPaused = false;
+            _isStopped = false;
             if (Delay > 0)
             {
                 Source.PlayDelayed(Delay);
@@ -171,6 +178,8 @@ namespace LiteQuark.Runtime
                 return false;
             }
 
+            _isPaused = false;
+            _isStopped = true;
             Source.Stop();
             return true;
         }
@@ -182,6 +191,7 @@ namespace LiteQuark.Runtime
                 return;
             }
 
+            _isPaused = true;
             Source.Pause();
         }
 
@@ -192,6 +202,7 @@ namespace LiteQuark.Runtime
                 return;
             }
 
+            _isPaused = false;
             Source.UnPause();
         }
 

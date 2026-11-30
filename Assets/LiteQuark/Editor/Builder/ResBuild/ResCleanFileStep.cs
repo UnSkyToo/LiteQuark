@@ -1,9 +1,9 @@
-using UnityEditor;
+using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor
 {
     /// <summary>
-    /// Clean last build asset bundle file
+    /// Clears Unity's bundle cache before a non-incremental build.
     /// </summary>
     internal sealed class ResCleanFileStep : IBuildStep
     {
@@ -11,8 +11,8 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
-            FileUtil.DeleteFileOrDirectory(builder.GetResOutputPath());
-            AssetDatabase.Refresh();
+            builder.ResConfig.ValidatePublishOptions();
+            PathUtils.DeleteDirectory(builder.GetBundleCachePath());
         }
     }
 }

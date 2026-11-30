@@ -20,6 +20,9 @@ namespace LiteQuark.Editor
         {
             try
             {
+                Run("collector/incremental-publish", IncrementalPublishValidation.Validate,
+                    "Cannot mark assets and scenes in one AssetBundle", "BuildAssetBundles returned no manifest",
+                    "DryRunBuild cannot publish bundle files");
                 Run("collector/bundle-graph", BundleGraph);
                 Run("collector/cycles", Cycles, "发现循环依赖:");
                 Run("collector/flat-collision", FlatBuildCollision);

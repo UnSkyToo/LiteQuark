@@ -64,7 +64,7 @@ namespace LiteQuark.Runtime
             }
 
             var tickCount = 0;
-            while (_time >= _interval && !IsDone && tickCount < MaxTicksPerFrame)
+            while (_time >= _interval && !IsDone && !_isPaused && tickCount < MaxTicksPerFrame)
             {
                 _time -= _interval;
                 TriggerTick();

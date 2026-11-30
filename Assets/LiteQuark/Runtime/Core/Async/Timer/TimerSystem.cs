@@ -39,7 +39,15 @@ namespace LiteQuark.Runtime
 
             foreach (var timer in _timerList)
             {
-                timer.Tick(timer.IsUnscaled ? unscaledDeltaTime : deltaTime);
+                try
+                {
+                    timer.Tick(timer.IsUnscaled ? unscaledDeltaTime : deltaTime);
+                }
+                catch
+                {
+                    timer.Cancel();
+                    throw;
+                }
 
                 if (timer.IsDone)
                 {

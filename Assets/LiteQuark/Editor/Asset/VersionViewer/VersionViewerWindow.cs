@@ -222,11 +222,11 @@ namespace LiteQuark.Editor.VersionViewer
         {
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
 
-            if (DrawFilterButton("All", DiffFilter.All)) _currentFilter = DiffFilter.All;
-            if (DrawFilterButton($"Added ({_addedCount})", DiffFilter.Added)) _currentFilter = DiffFilter.Added;
-            if (DrawFilterButton($"Removed ({_removedCount})", DiffFilter.Removed)) _currentFilter = DiffFilter.Removed;
-            if (DrawFilterButton($"Modified ({_modifiedCount})", DiffFilter.Modified)) _currentFilter = DiffFilter.Modified;
-            if (DrawFilterButton($"Unchanged ({_unchangedCount})", DiffFilter.Unchanged)) _currentFilter = DiffFilter.Unchanged;
+            DrawFilterButton("All", DiffFilter.All);
+            DrawFilterButton($"Added ({_addedCount})", DiffFilter.Added);
+            DrawFilterButton($"Removed ({_removedCount})", DiffFilter.Removed);
+            DrawFilterButton($"Modified ({_modifiedCount})", DiffFilter.Modified);
+            DrawFilterButton($"Unchanged ({_unchangedCount})", DiffFilter.Unchanged);
 
             GUILayout.FlexibleSpace();
 
@@ -238,19 +238,12 @@ namespace LiteQuark.Editor.VersionViewer
             EditorGUILayout.EndHorizontal();
         }
 
-        private bool DrawFilterButton(string text, DiffFilter filter)
+        private void DrawFilterButton(string text, DiffFilter filter)
         {
-            var isSelected = _currentFilter == filter;
-            var style = isSelected ? GetSelectedButtonStyle() : EditorStyles.toolbarButton;
-            return GUILayout.Button(text, style, GUILayout.Width(100));
-        }
-
-        private GUIStyle GetSelectedButtonStyle()
-        {
-            var style = new GUIStyle(EditorStyles.toolbarButton);
-            style.normal.textColor = Color.white;
-            style.normal.background = MakeTex(1, 1, new Color(0.2f, 0.4f, 0.8f));
-            return style;
+            if (GUILayout.Toggle(_currentFilter == filter, text, EditorStyles.toolbarButton, GUILayout.Width(100)))
+            {
+                _currentFilter = filter;
+            }
         }
 
         private void DrawDiffList()
@@ -726,19 +719,6 @@ namespace LiteQuark.Editor.VersionViewer
 
             var result = $"{size:0.##} {sizes[order]}";
             return bytes < 0 ? $"-{result}" : result;
-        }
-
-        private Texture2D MakeTex(int width, int height, Color col)
-        {
-            var pix = new Color[width * height];
-            for (var i = 0; i < pix.Length; i++)
-            {
-                pix[i] = col;
-            }
-            var result = new Texture2D(width, height);
-            result.SetPixels(pix);
-            result.Apply();
-            return result;
         }
 
         public static void DecryptVersionFile()

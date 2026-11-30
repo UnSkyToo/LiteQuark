@@ -58,7 +58,7 @@ namespace LiteQuark.Runtime
             {
                 LiteRuntime.Instance.Restart();
             }
-            else if (Input.GetKeyDown(KeyCode.F6))
+            else if (Input.GetKeyDown(KeyCode.F6) && LiteRuntime.Instance.State != LiteRuntime.RuntimeState.ShuttingDown)
             {
                 LiteRuntime.Instance.Shutdown().Forget();
             }

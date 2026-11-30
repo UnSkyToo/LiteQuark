@@ -126,11 +126,6 @@ namespace LiteQuark.Runtime
             _assetCacheMap.Clear();
             _sceneCacheMap = null;
 
-            if (_refCount > 0)
-            {
-                LLog.Warning("Unload bundle leak : {0}({1})", _bundleInfo.BundlePath, _refCount);
-            }
-
             ReleaseBundle();
             ReleaseDependencyLeases();
 

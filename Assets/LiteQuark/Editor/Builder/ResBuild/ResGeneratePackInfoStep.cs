@@ -1,3 +1,4 @@
+using System.IO;
 using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor
@@ -14,42 +15,52 @@ namespace LiteQuark.Editor
             var collector = builder.Collector;
             var versionPack = collector.GetVersionPackInfo(builder.Version, builder.Target, builder.ResConfig.HashMode, builder.ResConfig.FlatMode);
 
-            var manifest = builder.Manifest;
-            if (manifest == null)
-            {
-                builder.LogError("AssetBundleManifest is null");
-                return;
-            }
-
-            var rootPath = builder.GetResOutputPath();
-            foreach (var bundle in versionPack.BundleList)
-            {
-                var bundlePath = versionPack.GetBundleFileBuildPath(bundle);
-                var fullPath = PathUtils.ConcatPath(rootPath, bundlePath);
-                var fileInfo = new System.IO.FileInfo(fullPath);
-                if (!fileInfo.Exists)
-                {
-                    LEditorLog.Warning($"Bundle file {fullPath} not exists");
-                    continue;
-                }
-                bundle.Size = fileInfo.Length;
-            }
-
             if (builder.ResConfig.HashMode)
             {
-                versionPack.ApplyHash(manifest);
-
-                foreach (var bundleInfo in versionPack.BundleList)
-                {
-                    var oldPath = PathUtils.ConcatPath(rootPath, versionPack.GetBundleFileBuildPath(bundleInfo));
-                    var newPath = PathUtils.ConcatPath(rootPath, versionPack.GetBundleFileLoadPath(bundleInfo));
-                    PathUtils.RenameFile(oldPath, newPath);
-                }
+                versionPack.ApplyHash(builder.Manifest);
             }
 
-            var jsonData = versionPack.ToBinaryData();
-            System.IO.Directory.CreateDirectory(builder.GetResOutputPath());
-            System.IO.File.WriteAllBytes(PathUtils.ConcatPath(builder.GetResOutputPath(), AppUtils.GetVersionFileName()), jsonData);
+            var cachePath = builder.GetBundleCachePath();
+            var outputPath = builder.GetResOutputPath();
+            var stagingPath = outputPath + ".staging";
+            var previousPath = outputPath + ".previous";
+            PathUtils.DeleteDirectory(stagingPath);
+            Directory.CreateDirectory(stagingPath);
+            try
+            {
+                foreach (var bundle in versionPack.BundleList)
+                {
+                    var source = new FileInfo(Path.Combine(cachePath, versionPack.GetBundleFileBuildPath(bundle)));
+                    var destination = Path.Combine(stagingPath, versionPack.GetBundleFileLoadPath(bundle));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                    source.CopyTo(destination);
+                    bundle.Size = source.Length;
+                }
+                File.WriteAllBytes(Path.Combine(stagingPath, AppUtils.GetVersionFileName()), versionPack.ToBinaryData());
+
+                if (Directory.Exists(outputPath))
+                {
+                    PathUtils.DeleteDirectory(previousPath);
+                    Directory.Move(outputPath, previousPath);
+                }
+                Directory.Move(stagingPath, outputPath);
+                try
+                {
+                    PathUtils.DeleteDirectory(previousPath);
+                }
+                catch (System.Exception ex) when (ex is IOException or System.UnauthorizedAccessException)
+                {
+                    LEditorLog.Warning($"Resources published. Could not remove backup at {previousPath} ({ex.Message}).");
+                }
+            }
+            finally
+            {
+                if (!Directory.Exists(outputPath) && Directory.Exists(previousPath))
+                {
+                    Directory.Move(previousPath, outputPath);
+                }
+                PathUtils.DeleteDirectory(stagingPath);
+            }
         }
     }
 }

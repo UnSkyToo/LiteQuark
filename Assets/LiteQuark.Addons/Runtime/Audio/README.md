@@ -21,7 +21,7 @@ audio.StopAudio(musicId);
 | `PlaySound(path, isLoop = false, limit = 0, volume = 1f, delay = 0f)` | 音效；`limit` 按传入的路径字符串统计尚未从系统移除的音频请求，包括加载中的请求；非正数表示不限；`delay` 单位为秒 |
 | `PlayMusic(path, isLoop = true, volume = 1f, isOnly = true)` | 音乐；默认先停止其他音乐 |
 | `GetAudio(id)` | 返回 `AudioObject` 或 null |
-| `StopAudio(id)` | 停止指定音频并加入清理队列 |
+| `StopAudio(id)` | 停止指定音频并加入清理队列；仍在加载的音频完成后跳过播放 |
 | `StopAllSound()` / `StopAllMusic()` | 停止分类下所有音频 |
 
 ID 为 `ulong`；触及并发限制时返回 0。非零 ID 表示请求已建立，资源仍可能处于加载中，不保证已成功播放。操作 `AudioObject.Source` 前检查 `IsLoaded` / `IsValid()`。
@@ -31,7 +31,7 @@ ID 为 `ulong`；触及并发限制时返回 0。非零 ID 表示请求已建立
 - `MuteAllSound(bool)`、`MuteAllMusic(bool)`、`MuteAllAudio(bool)` 会保存分类静音状态，并应用于后续加载的音频。
 - `SetAllAudioVolume(float)` 修改当前已加载音频的音量，不保存全局默认值；仍在加载中或后续创建的音频使用播放调用的 volume 参数。
 - 单个音频可使用 `GetAudio(id)?.SetVolume(volume)`。
-- `PauseAllAudio()` / `ResumeAllAudio()` 同时控制 `AudioListener.pause` 与已有 AudioSource 的暂停/恢复。当前自动回收依据 `!Source.isPlaying`，若暂停期间 AudioSystem 继续 Tick，暂停音频可能被回收；需要可靠暂停时应先验证该场景。
+- `PauseAllAudio()` / `ResumeAllAudio()` 同时控制 `AudioListener.pause` 与已有 AudioSource 的暂停/恢复。通过 `AudioObject.Pause()` 暂停或受 Listener 暂停影响的音源会保留 ID 和播放位置，直到恢复或显式停止。
 - 系统首次调用 Pause／Resume 前保存 `AudioListener.pause`，释放时恢复该值；从未调用则不修改全局暂停状态。全局暂停应由单一拥有者协调，不要与其他模块交错修改。
 
 ## 生命周期

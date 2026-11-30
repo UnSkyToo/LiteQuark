@@ -1,5 +1,3 @@
-using System;
-using System.Linq;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
@@ -21,11 +19,44 @@ namespace LiteQuark.Editor
                 await Wait(() => sound.IsLoaded, "Real clip delivery");
                 var carrier = sound.Carrier;
                 Check(carrier != null && sound.Source.clip != null, "Loaded sound owns a real carrier and clip.");
+                system.PauseAllAudio();
+                var lateId = system.PlaySound(AudioPath, true);
+                var late = system.GetAudio(lateId);
+                await Wait(() => late.IsLoaded, "Clip delivery during listener pause");
+                system.Tick(0);
+                Check(system.GetAudio(id) == sound && sound.Carrier == carrier && system.GetAudio(lateId) == late,
+                    "Both the paused source and a clip delivered during listener pause survive a tick.");
+                late.Stop();
+                system.Tick(0);
+                var replacement = system.PlaySound(AudioPath, limit: 2);
+                Check(system.GetAudio(lateId) == null && late.Carrier == null && replacement != 0,
+                    "Direct stop during listener pause releases the carrier and its playback slot on the next tick.");
+                system.StopAudio(replacement);
+                system.ResumeAllAudio();
+                Check(sound.Source.isPlaying, "Resume continues the same looping source.");
+                sound.Pause();
+                system.Tick(0);
+                Check(system.GetAudio(id) == sound, "Pausing one source also prevents natural-end cleanup.");
+                sound.Resume();
                 system.StopAudio(id);
                 system.StopAudio(id);
                 system.Tick(0);
                 LiteRuntime.ObjectPool.RemoveUnusedPools();
                 Check(sound.Carrier == null && content.Content.Refs("audio.ab") == 0, "Repeated stop releases the clip and carrier.");
+                content.Content.Assets.UnloadUnusedAssets();
+                var stoppedId = system.PlayMusic(AudioPath);
+                var stopped = system.GetAudio(stoppedId);
+                Check(!stopped.IsLoaded, "Stop is requested before clip delivery.");
+                using (var sharedClip = LiteRuntime.Asset.LoadAssetHandle<AudioClip>(AudioPath))
+                {
+                    system.StopAudio(stoppedId);
+                    await Wait(() => sharedClip.IsDone, "Shared clip delivery before the cleanup tick");
+                    Check(sharedClip.Result != null && (stopped.Source == null || !stopped.Source.isPlaying),
+                        "The shared clip loads without starting playback for the stopped request.");
+                }
+                system.Tick(0);
+                Check(system.GetAudio(stoppedId) == null && stopped.Carrier == null && content.Content.Refs("audio.ab") == 0,
+                    "The queued stop releases the clip and carrier.");
                 content.Content.Assets.UnloadUnusedAssets();
                 var pending = system.GetAudio(system.PlayMusic(AudioPath));
                 var independent = content.Content.Asset<AudioClip>(AudioPath);

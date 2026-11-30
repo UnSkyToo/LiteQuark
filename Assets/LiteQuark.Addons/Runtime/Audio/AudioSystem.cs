@@ -122,8 +122,11 @@ namespace LiteQuark.Runtime
                     return;
                 }
 
-                SetupAudioOnLoad(audio);
-                audio.Play();
+                if (!_removeList.Contains(audio))
+                {
+                    SetupAudioOnLoad(audio);
+                    audio.Play();
+                }
             });
 
             return audio.UniqueID;

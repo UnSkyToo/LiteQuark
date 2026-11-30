@@ -29,8 +29,11 @@ namespace LiteQuark.Runtime
 
         public void AddState(int id, IFsmState state)
         {
-            state.Fsm = this;
-            StateMap.TryAdd(id, state);
+            if (!StateMap.ContainsKey(id))
+            {
+                state.Fsm = this;
+                StateMap.Add(id, state);
+            }
         }
 
         public IFsmState GetState(int id)
@@ -49,6 +52,11 @@ namespace LiteQuark.Runtime
 
         public bool ChangeToState(int id, params object[] args)
         {
+            if (!StateMap.TryGetValue(id, out var next))
+            {
+                return false;
+            }
+
             if (CurrentState != null)
             {
                 if (!CurrentState.CanChangeTo(id))
@@ -59,8 +67,8 @@ namespace LiteQuark.Runtime
                 CurrentState.Leave();
             }
 
-            StateMap.TryGetValue(id, out CurrentState);
-            CurrentState?.Enter(args);
+            CurrentState = next;
+            CurrentState.Enter(args);
             return true;
         }
 

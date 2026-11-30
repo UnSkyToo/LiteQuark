@@ -10,23 +10,13 @@ namespace LiteQuark.Editor
     {
         internal static void CopyToStreamingAssets(string resPath, bool cleanDestination)
         {
-            bool CopyFilter(string path)
-            {
-                if (path.EndsWith(".manifest"))
-                {
-                    return false;
-                }
-
-                return true;
-            }
-
             var destPath = PathUtils.ConcatPath(Application.streamingAssetsPath, LiteConst.Tag);
             if (cleanDestination)
             {
                 PathUtils.DeleteDirectory(destPath);
             }
 
-            PathUtils.CopyDirectory(resPath, destPath, CopyFilter);
+            PathUtils.CopyDirectory(resPath, destPath);
             AssetDatabase.Refresh();
         }
 

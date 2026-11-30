@@ -11,11 +11,16 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
-            var outputPath = builder.GetResOutputPath();
+            builder.ResConfig.ValidatePublishOptions();
+            var outputPath = builder.GetBundleCachePath();
             System.IO.Directory.CreateDirectory(outputPath);
             var buildOptions = builder.ResConfig.Options;
             buildOptions &= ~BuildAssetBundleOptions.AppendHashToAssetBundleName;
             builder.Manifest = BuildPipeline.BuildAssetBundles(outputPath, builder.Builds, buildOptions, builder.Target);
+            if (builder.Manifest == null)
+            {
+                throw new System.InvalidOperationException("BuildAssetBundles returned no manifest.");
+            }
             AssetDatabase.Refresh();
         }
     }
