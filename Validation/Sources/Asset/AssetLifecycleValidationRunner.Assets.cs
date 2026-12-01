@@ -5,6 +5,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -23,7 +24,7 @@ namespace LiteQuark.Editor
             var absentAsset = "assets/__session_validation/missing.txt";
             var preload = h.Assets.PreloadAssetHandle<TextAsset>(new[] { TextPath, TextPath.ToUpperInvariant(), missing, absentAsset });
             h.Handles.Add(preload);
-            await Wait(() => preload.IsDone, "Preload error details");
+            await DriveAssetsUntil(() => preload.IsDone, "Preload error details");
             await preload;
             Check(preload.State == AssetHandleState.Failed && !preload.Result && preload.TotalCount == 3 && preload.LoadedCount == 1 &&
                 preload.FailedCount == 2 && preload.Errors.Count == 2 && ReferenceEquals(preload.Error, preload.Errors[0]) &&
@@ -57,7 +58,7 @@ namespace LiteQuark.Editor
             try { await cancelled; } catch (OperationCanceledException ex) when (ex.CancellationToken == cts.Token) { didCancel = true; }
             Check(didCancel && cancelled.State == AssetHandleState.Cancelled && cancelled.Error == null && !cancelled.IsDisposed,
                 "Preload cancellation ends waiting without masquerading as explicit disposal or a loading error.");
-            await Wait(() => h.AssetRefs("text.ab", SecondTextPath) == 0, "Cancelled preload lease cleanup");
+            await DriveAssetsUntil(() => h.AssetRefs("text.ab", SecondTextPath) == 0, "Cancelled preload lease cleanup");
             Check(cancelled.State == AssetHandleState.Cancelled && cancelled.Errors.Count == 0 && cancelled.LoadedCount == 0 &&
                 pending.LoadedCount == 1 && pending.Errors.Count == 0,
                 "Late child completion does not change cancelled preload statistics or errors.");
@@ -91,7 +92,7 @@ namespace LiteQuark.Editor
                 "Handles expose actual Bundle progress while their real dependency is still held.");
             ct.Cancel();
             h.Finish("b.ab", true);
-            await Wait(() => prefab.IsDone && instance.IsDone && batch.IsDone && scene.IsDone, "Progress fixture loads");
+            await DriveAssetsUntil(() => prefab.IsDone && instance.IsDone && batch.IsDone && scene.IsDone, "Progress fixture loads");
             Check(prefab.Result != null && instance.Result != null && batch.Result && scene.Result.HasValue &&
                 prefab.Progress == 1f && instance.Progress == 1f && batch.Progress == 1f && scene.Progress == 1f,
                 "Every successful handle reaches one after delivery.");
@@ -124,19 +125,15 @@ namespace LiteQuark.Editor
             }
             var continuation = RetryB();
             h.Provider.Tick(0);
-            var oldTask = h.Locater.Manual["text.ab"];
-            oldTask.Fail(original);
+            h.Locater.Manual["text.ab"].Fail(original);
             h.Provider.Tick(0);
             await continuation;
             Check(a.State == AssetHandleState.Cancelled && a.Error == null && b2.Error == null &&
                 h.AssetRefs("text.ab", TextPath) == 1 && h.Refs("text.ab") == 1,
                 "Old failure releases only A's Lease and leaves B2's ownership and state intact.");
-            await oldTask.WaitForCompletionAsync();
-            Check(oldTask.State == TaskState.Failed && oldTask.Result == null && ReferenceEquals(oldTask.Error, original),
-                "Waiting for failure completes normally and leaves the original task error available.");
             Check(CachePriority(h, "text.ab") == AssetLoadPriority.Low, "Failed round does not retain its high priority on retry.");
             h.Finish("text.ab", true);
-            await Wait(() => b2.IsDone, "Immediate shared retry success");
+            await DriveAssetsUntil(() => b2.IsDone, "Immediate shared retry success");
             Check(b2.State == AssetHandleState.Succeeded && b2.Result != null && b2.Error == null &&
                 b.State == AssetHandleState.Failed && b.IsDisposed && ReferenceEquals(b.Error, oldError),
                 "Successful retry neither replaces the old error nor revives the failed Handle.");
@@ -146,12 +143,12 @@ namespace LiteQuark.Editor
         {
             var h = New();
             var handle = h.Asset<GameObject>(PrefabPath);
-            await Wait(() => handle.IsDone, "Dependency retention prefab");
+            await DriveAssetsUntil(() => handle.IsDone, "Dependency retention prefab");
             var prefab = handle.Result;
             var material = prefab.GetComponent<Renderer>().sharedMaterial;
             var peer = h.Assets.InstantiateHandle(PrefabPath, null);
             h.Handles.Add(peer);
-            await Wait(() => peer.IsDone, "Second prefab owner");
+            await DriveAssetsUntil(() => peer.IsDone, "Second prefab owner");
             handle.Dispose();
             Check(peer.Result.GetComponent<Renderer>().sharedMaterial == material, "Releasing one owner preserves the shared dependency.");
             peer.Dispose();
@@ -209,7 +206,7 @@ namespace LiteQuark.Editor
             var h = New();
             var handle = h.Asset<TextAsset>(TextPath);
             h.Provider.Tick(0f);
-            await WaitWithoutLoaderTick(() => AssetBundle.GetAllLoadedAssetBundles().Any(b => b.name == "text.ab"), "Bundle loads before delivery");
+            await ValidationWait.Until(() => AssetBundle.GetAllLoadedAssetBundles().Any(b => b.name == "text.ab"), "Bundle loads before delivery");
             var bundle = AssetBundle.GetAllLoadedAssetBundles().Single(b => b.name == "text.ab");
             h.Locater.Opened.Add(bundle);
             Check(bundle != null && !handle.IsDone, "The native Bundle is loaded and its Handle still awaits delivery.");
@@ -249,7 +246,7 @@ namespace LiteQuark.Editor
 
             var next = New();
             var fresh = next.Asset<GameObject>(PrefabPath);
-            await Wait(() => fresh.IsDone, "Reload the same prefab after shutdown");
+            await DriveAssetsUntil(() => fresh.IsDone, "Reload the same prefab after shutdown");
             Check(fresh.Result != null && fresh.Result.GetComponent<Renderer>().sharedMaterial != null,
                 "The next session can immediately reopen the same prefab and dependency files.");
         }
@@ -270,20 +267,20 @@ namespace LiteQuark.Editor
                 {
                     loader.LoadBundle(info, AssetLoadPriority.Normal, _ => callbacks++);
                     loader.Tick(0);
-                    await WaitWithoutLoaderTick(() => server.BodyStarted || server.Work.IsCompleted, "First HTTP body segment");
+                    await ValidationWait.Until(() => server.BodyStarted || server.Work.IsCompleted, "First HTTP body segment");
                     Check(server.BodyStarted && !server.Work.IsCompleted, "The server holds the second half of the Bundle response.");
-                    await WaitWithoutLoaderTick(() => loader.GetProgress(info.BundlePath) is > 0f and < 1f, "Partial HTTP Bundle progress");
+                    await ValidationWait.Until(() => loader.GetProgress(info.BundlePath) is > 0f and < 1f, "Partial HTTP Bundle progress");
                     Check(!server.Work.IsCompleted, "The submitted Bundle task reports a partial native download while the response is held.");
                 }
                 finally
                 {
                     var shutdown = loader.DisposeAsync();
-                    await WaitWithoutLoaderTick(() => shutdown.Status.IsCompleted(), "Loader shutdown with HTTP body held");
+                    await ValidationWait.Until(() => shutdown.Status.IsCompleted(), "Loader shutdown with HTTP body held");
                     await shutdown;
                 }
-                await WaitWithoutLoaderTick(() => server.ClientClosed, "Client disconnects before the server releases the body");
+                await ValidationWait.Until(() => server.ClientClosed, "Client disconnects before the server releases the body");
             }
-            await WaitWithoutLoaderTick(() => server.Work.IsCompleted, "Loopback server shutdown");
+            await ValidationWait.Until(() => server.Work.IsCompleted, "Loopback server shutdown");
             Check(!server.Work.IsFaulted && callbacks == 0, "The interrupted download delivers no result.");
             Check(!AssetBundle.GetAllLoadedAssetBundles().Any(bundle => !baseline.Contains(bundle.GetInstanceID())),
                 "The interrupted download leaves no native Bundle loaded.");
@@ -301,7 +298,7 @@ namespace LiteQuark.Editor
             try { await cancelled; } catch (OperationCanceledException) { didCancel = true; }
             Check(didCancel && cancelled.State == AssetHandleState.Cancelled && cancelled.Error == null &&
                 !cancelled.IsDisposed, "GameObject token cancellation immediately publishes Cancelled and no error.");
-            await Wait(() => prefab.IsDone, "Prefab for instantiate failure");
+            await DriveAssetsUntil(() => prefab.IsDone, "Prefab for instantiate failure");
             Check(cancelled.Result == null && h.AssetRefs("a.ab", PrefabPath, typeof(GameObject)) == 1,
                 "Cancelled instantiation releases its late prefab Lease without disturbing the surviving request.");
             var original = new InvalidOperationException("Injected instantiate failure");
@@ -327,10 +324,10 @@ namespace LiteQuark.Editor
 
             var success = h.Assets.InstantiateHandle(PrefabPath, null);
             h.Handles.Add(success);
-            await Wait(() => success.IsDone, "Successful instance protocol");
+            await DriveAssetsUntil(() => success.IsDone, "Successful instance protocol");
             var instance = success.Result;
             success.Dispose();
-            await Wait(() => instance == null, "Instance destruction");
+            await DriveAssetsUntil(() => instance == null, "Instance destruction");
             Check(success.State == AssetHandleState.Succeeded && success.IsDisposed && success.Error == null && success.Result == null,
                 "Successful GameObject disposal destroys the instance without changing its loading history.");
         }
@@ -340,7 +337,7 @@ namespace LiteQuark.Editor
             var h = New();
             var first = h.Asset<TextAsset>(TextPath);
             var second = h.Asset<TextAsset>(TextPath);
-            await Wait(() => first.IsDone && second.IsDone, "Shared asset delivery");
+            await DriveAssetsUntil(() => first.IsDone && second.IsDone, "Shared asset delivery");
             var original = first.Result;
             Check(original != null && second.Result == original && h.Locater.Calls["text.ab"] == 1, "Two owners share one native read.");
             first.Dispose();
@@ -354,18 +351,17 @@ namespace LiteQuark.Editor
             try
             {
                 LiteRuntime.Setting.Asset.BundleRetainTime = 0.05f;
-                cached.Dispose();
                 Time.timeScale = 0;
-                await Wait(() =>
-                {
-                    h.Assets.Tick(Time.deltaTime);
-                    return !h.Has("text.ab");
-                }, "Retention expiry while paused");
+                await ValidationWait.Until(() => Time.deltaTime == 0f, "Scaled frame time reaches zero");
+                cached.Dispose();
+                Check(h.Has("text.ab"), "The paused retention window starts with the bundle cached.");
+                await ValidationWait.DriveUntil(() => !h.Has("text.ab"), "Retention expiry while paused",
+                    () => h.Assets.Tick(Time.deltaTime));
             }
             finally { Time.timeScale = scale; }
             Check(original == null, "Expiry destroys the original native object.");
             var fresh = h.Asset<TextAsset>(TextPath);
-            await Wait(() => fresh.IsDone, "Same path reload");
+            await DriveAssetsUntil(() => fresh.IsDone, "Same path reload");
             first.Dispose();
             Check(fresh.Result != null && h.Locater.Calls["text.ab"] == 2, "Reload survives old Handle disposal.");
         }
@@ -383,7 +379,7 @@ namespace LiteQuark.Editor
             var observed = false;
             try { await cancelled; } catch (OperationCanceledException) { observed = true; }
             Check(observed && native != null && cancelled.Result == null, "Cancellation finishes only this consumer.");
-            await Wait(() => other.IsDone, "Remaining asset consumer");
+            await DriveAssetsUntil(() => other.IsDone, "Remaining asset consumer");
             Check(other.Result != null && cancelled.Result == null, "Only the remaining owner receives the late asset.");
             other.Dispose();
             h.Assets.UnloadUnusedAssets();

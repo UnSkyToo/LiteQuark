@@ -4,6 +4,7 @@ using System.Linq;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -33,7 +34,7 @@ namespace LiteQuark.Editor
             high.Dispose();
             Check(CachePriority(h, "b.ab") == AssetLoadPriority.High, "Cancelled high request leaves shared dependency promoted.");
             h.Finish("text.ab", true); h.Finish("b.ab", true); h.Finish("a.ab", true); h.Finish("c.ab", true);
-            await Wait(() => blocker.IsDone && preload.IsDone && high.IsDone && low.IsDone, "Prioritized shared resources");
+            await DriveAssetsUntil(() => blocker.IsDone && preload.IsDone && high.IsDone && low.IsDone, "Prioritized shared resources");
             Check(preload.Result && high.Result == null && low.Result != null, "Merged requests deliver valid shared assets.");
             Check(h.Locater.Started.SequenceEqual(new[] { "text.ab", "b.ab", "a.ab", "c.ab" }) && h.Locater.Calls.Values.All(n => n == 1),
                 "Physical starts follow High then Low, and the shared dependency loads once.");
@@ -56,7 +57,7 @@ namespace LiteQuark.Editor
             var gates = FillGroup(group.Id, group.ConcurrencyLimit.Value - availableSlots);
             try
             {
-                await Wait(() => business.All(task => task.IsExecuted) && gates.All(task => task.IsExecuted), "Saturate Default and reserve Asset slots");
+                await DriveAssetsUntil(() => business.All(task => task.IsExecuted) && gates.All(task => task.IsExecuted), "Saturate Default and reserve Asset slots");
                 var text = h.Asset<TextAsset>(TextPath);
                 var material = h.Asset<Material>(MaterialPath);
                 var low = PriorityAsset<GameObject>(h, PrefabPath, AssetLoadPriority.Low);
@@ -86,7 +87,8 @@ namespace LiteQuark.Editor
                     {
                         if (pair.Value.IsExecuted && !pair.Value.IsDone) h.Finish(pair.Key, true);
                     }
-                    await Frame();
+                    await UniTask.NextFrame(PlayerLoopTiming.LastPostLateUpdate);
+                    TickAssetFixture();
                     // Finish delivers each completed Bundle before this sample.
                     var submitted = h.Locater.Manual.Values.Count(task => !task.IsDone);
                     admitted = h.Locater.Manual.Values.Count(task => task.IsExecuted && !task.IsDone);

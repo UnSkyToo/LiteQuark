@@ -1,6 +1,7 @@
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -16,13 +17,13 @@ namespace LiteQuark.Editor
             {
                 var id = system.PlaySound(AudioPath, true);
                 var sound = system.GetAudio(id);
-                await Wait(() => sound.IsLoaded, "Real clip delivery");
+                await DriveAssetsUntil(() => sound.IsLoaded, "Real clip delivery");
                 var carrier = sound.Carrier;
                 Check(carrier != null && sound.Source.clip != null, "Loaded sound owns a real carrier and clip.");
                 system.PauseAllAudio();
                 var lateId = system.PlaySound(AudioPath, true);
                 var late = system.GetAudio(lateId);
-                await Wait(() => late.IsLoaded, "Clip delivery during listener pause");
+                await DriveAssetsUntil(() => late.IsLoaded, "Clip delivery during listener pause");
                 system.Tick(0);
                 Check(system.GetAudio(id) == sound && sound.Carrier == carrier && system.GetAudio(lateId) == late,
                     "Both the paused source and a clip delivered during listener pause survive a tick.");
@@ -50,7 +51,7 @@ namespace LiteQuark.Editor
                 using (var sharedClip = LiteRuntime.Asset.LoadAssetHandle<AudioClip>(AudioPath))
                 {
                     system.StopAudio(stoppedId);
-                    await Wait(() => sharedClip.IsDone, "Shared clip delivery before the cleanup tick");
+                    await DriveAssetsUntil(() => sharedClip.IsDone, "Shared clip delivery before the cleanup tick");
                     Check(sharedClip.Result != null && (stopped.Source == null || !stopped.Source.isPlaying),
                         "The shared clip loads without starting playback for the stopped request.");
                 }
@@ -63,7 +64,7 @@ namespace LiteQuark.Editor
                 Check(!pending.IsLoaded, "Replacement play is awaiting the shared clip.");
                 system.PauseAllAudio();
                 await system.DisposeAsync();
-                await Wait(() => independent.IsDone && carrier == null, "Clip settles and audio carrier is destroyed");
+                await DriveAssetsUntil(() => independent.IsDone && carrier == null, "Clip settles and audio carrier is destroyed");
                 Check(independent.Result != null && !pending.IsLoaded && pending.Carrier == null && AudioListener.pause == pause,
                     "Late delivery remains with the independent owner and shutdown restores listener pause.");
             }

@@ -4,6 +4,7 @@ using Cysharp.Threading.Tasks;
 using Cysharp.Threading.Tasks.Triggers;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -99,7 +100,7 @@ namespace LiteQuark.Editor
                 await shutdown;
                 Check(first.IsDone && second.IsDone && !second.IsValid && h.Find(secondID) == null,
                     "Stopped and shutdown requests both remain terminal and disappear from the system list.");
-                await Wait(() => retained.IsDone && h.Pool.IsReady, "Shared Effect template delivery after shutdown");
+                await DriveAssetsUntil(() => retained.IsDone && h.Pool.IsReady, "Shared Effect template delivery after shutdown");
                 await retained;
                 Check(retained.Result != null && h.Assets.AssetRefs("effect.ab", EffectPath, typeof(GameObject)) == 2,
                     "The independent Handle and shared pool still own the successful prefab; Effect shutdown does not close either owner.");
@@ -124,7 +125,7 @@ namespace LiteQuark.Editor
                 await h.System.Initialize();
                 var id = h.Play(loop: true, order: 5);
                 var retired = h.Find(id);
-                await Wait(() => retired.IsValid, "Effect playback before external Dispose");
+                await DriveAssetsUntil(() => retired.IsValid, "Effect playback before external Dispose");
                 var go = h.Parent.GetComponentInChildren<ParticleSystem>(true).gameObject;
                 Check(go.GetComponent<ParticleSystemRenderer>().sortingOrder == 12, "Requested sorting offset applied.");
                 ((IDisposable)retired).Dispose();

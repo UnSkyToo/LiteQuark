@@ -1,0 +1,10 @@
+{
+    "name": "LiteQuark.Validation.Shared",
+    "references": [
+        "UniTask"
+    ],
+    "autoReferenced": false,
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

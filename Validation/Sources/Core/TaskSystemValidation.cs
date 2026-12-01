@@ -349,9 +349,9 @@ namespace LiteQuark.Editor
                     Time.timeScale = 0f;
 
                     // Holding both sockets open without a response triggers real request timeouts.
-                    await WaitForRuntimeCondition(listener.Pending, "Initial download connection");
+                    await ValidationWait.Until(listener.Pending, "Initial download connection");
                     using var first = listener.AcceptTcpClient();
-                    await WaitForRuntimeCondition(() => _current.evidence.Any(line => line.Contains(url)), "Initial download timeout");
+                    await ValidationWait.Until(() => _current.evidence.Any(line => line.Contains(url)), "Initial download timeout");
                     Check(task.State == TaskState.Running && system.RunningTaskCount == 1 && callbacks == 0,
                         "Waiting to retry retains the download slot and defers the callback.");
 
@@ -362,7 +362,7 @@ namespace LiteQuark.Editor
                     }
                     else
                     {
-                        await WaitForRuntimeCondition(listener.Pending, "Retry while Runtime is paused and time scale is zero");
+                        await ValidationWait.Until(listener.Pending, "Retry while Runtime is paused and time scale is zero");
                         using var retry = listener.AcceptTcpClient();
                         await WaitDone(system, task);
                     }
@@ -385,7 +385,7 @@ namespace LiteQuark.Editor
                     {
                         await ValidationEnvironment.QuitRuntime();
                         runtime.Startup(runtime.Launcher);
-                        await WaitForRuntimeCondition(() => runtime.State == LiteRuntime.RuntimeState.Running, "Startup after download Error case");
+                        await DriveRuntimeUntil(() => runtime.State == LiteRuntime.RuntimeState.Running, "Startup after download Error case");
                     }
                 }
             }

@@ -1,0 +1,16 @@
+{
+    "name": "LiteQuark.Validation.EditMode",
+    "references": [
+        "LiteQuark.Editor",
+        "LiteQuark.Validation.Shared",
+        "LiteQuark.Runtime",
+        "LitJson"
+    ],
+    "autoReferenced": false,
+    "includePlatforms": [
+        "Editor"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

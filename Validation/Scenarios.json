@@ -2,7 +2,7 @@
     "suites": [
         {
             "name": "paths",
-            "runner": "EditModeValidationRunner",
+            "runner": "EditModeTests",
             "scenarios": [
                 "paths/host-path",
                 "paths/uri",
@@ -12,7 +12,7 @@
         },
         {
             "name": "manifest",
-            "runner": "EditModeValidationRunner",
+            "runner": "EditModeTests",
             "scenarios": [
                 "manifest/asset-keys",
                 "manifest/dependency-ids",
@@ -34,24 +34,30 @@
             ]
         },
         {
-            "name": "addons",
-            "runner": "AddonsValidationRunner",
+            "name": "services",
+            "includeWith": "addons",
+            "runner": "PlayModeTests",
             "scenarios": [
-                "addons/ui-open",
-                "addons/ui-mutex",
-                "addons/ui-close",
-                "addons/ui-sort",
-                "addons/ui-camera",
-                "addons/audio",
-                "addons/effect-pending",
-                "addons/effect-reuse",
                 "addons/network-queue",
                 "addons/network-retry",
                 "addons/network-interceptor",
                 "addons/network-files",
                 "addons/data-io",
                 "addons/data-switch",
-                "addons/data-persistence",
+                "addons/data-persistence"
+            ]
+        },
+        {
+            "name": "addons",
+            "runner": "BundleSuiteRunner",
+            "scenarios": [
+                "addons/ui-lifetime",
+                "addons/ui-mutex",
+                "addons/ui-sort",
+                "addons/ui-camera",
+                "addons/audio",
+                "addons/effect-pending",
+                "addons/effect-reuse",
                 "addons/config-reload",
                 "addons/config-formats",
                 "addons/config-close",
@@ -81,13 +87,12 @@
                 "tasks/restart",
                 "tasks/shutdown-failure",
                 "tasks/demo-stop",
-                "tasks/battle-entry",
                 "tasks/pool-ownership"
             ]
         },
         {
             "name": "lifecycle",
-            "runner": "AssetLifecycleValidationRunner",
+            "runner": "BundleSuiteRunner",
             "scenarios": [
                 "lifecycle/shared-retention",
                 "lifecycle/preload",

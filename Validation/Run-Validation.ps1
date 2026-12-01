@@ -7,14 +7,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Suite = @($Suite | ForEach-Object { $_ -split ',' })
 if (!$IsWindows) { throw 'Use Run-Validation.sh on macOS; this entry is for Windows.' }
 $validationRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 $repositoryRoot = Split-Path $validationRoot -Parent
 $projectRoot = Join-Path $validationRoot 'Project'
 $reportRoot = Join-Path $validationRoot 'Reports'
 $sourceRoot = Join-Path $validationRoot 'Sources'
-$editorAsmdef = 'Assets/LiteQuark/Editor/LiteQuark.Editor.asmdef'
-$testDirectory = 'Assets/LiteQuark/Editor/SessionValidation'
+$testDirectory = 'Assets/SessionValidation'
 $versionText = Get-Content (Join-Path $repositoryRoot 'ProjectSettings/ProjectVersion.txt') -Raw
 $unityVersion = [regex]::Match($versionText, 'm_EditorVersion: (\S+)').Groups[1].Value
 if (!$UnityEditor) { $UnityEditor = "C:/Program Files/Unity/Hub/Editor/$unityVersion/Editor/Unity.exe" }
@@ -36,7 +36,7 @@ foreach ($name in $Suite)
 {
     if ($name -ne 'all' -and $name -notin $names) { throw "Unknown suite: $name" }
 }
-$plan = @($catalog.suites | Where-Object { $Suite -contains 'all' -or $Suite -contains $_.name })
+$plan = @($catalog.suites | Where-Object { $Suite -contains 'all' -or $Suite -contains $_.name -or ($_.includeWith -and $Suite -contains $_.includeWith) })
 if (!$plan.Count) { throw 'No suites selected.' }
 $selected = @($plan | ForEach-Object name)
 $reportTemplate = Get-Content -Raw -LiteralPath (Join-Path $validationRoot 'Report.html')
@@ -161,7 +161,7 @@ try
         catch { throw 'The isolated validation project is already open in Unity.' }
     }
     # Reject links before any snapshot writes or cleanup, including special-case files.
-    foreach ($relative in @('Project/Assets', 'Project/ProjectSettings', 'Project/Packages', 'Reports', 'Sources'))
+    foreach ($relative in @('Project/Assets', 'Project/ProjectSettings', 'Project/Packages', 'Reports', 'Sources', 'Bundles', 'Scratch'))
     {
         $root = Assert-ChildPath (Join-Path $validationRoot $relative) $validationRoot
         if (!(Test-Path -LiteralPath $root)) { continue }
@@ -190,7 +190,7 @@ try
     foreach ($relative in $copyPaths)
     {
         $null = $allowedFiles.Add($relative)
-        if ($relative -ne $editorAsmdef) { Copy-Changed (Join-Path $repositoryRoot $relative) (Join-Path $projectRoot $relative) }
+        Copy-Changed (Join-Path $repositoryRoot $relative) (Join-Path $projectRoot $relative)
     }
     foreach ($file in (Get-ChildItem -LiteralPath $sourceRoot -Recurse -File))
     {
@@ -216,14 +216,7 @@ try
             if (!(Get-ChildItem -LiteralPath $_.FullName -Force | Select-Object -First 1)) { Remove-Generated $_.FullName $generatedRoot }
         }
     }
-    # Tests access internal editor APIs; derive the isolated adapter from today's asmdef.
-    $asmdef = Get-Content (Join-Path $repositoryRoot $editorAsmdef) -Raw | ConvertFrom-Json
-    $asmdef.references = @(@($asmdef.references) + @('UniTask', 'LitJson', 'LiteQuark.Runtime.Addons') | Select-Object -Unique)
-    $asmdefCopy = Assert-ChildPath (Join-Path $projectRoot $editorAsmdef) $projectRoot
-    $asmdefJson = $asmdef | ConvertTo-Json -Depth 20
-    if (!(Test-Path $asmdefCopy) -or [IO.File]::ReadAllText($asmdefCopy).Trim() -ne $asmdefJson.Trim())
-    { [IO.File]::WriteAllText($asmdefCopy, $asmdefJson, [Text.UTF8Encoding]::new($false)) }
-    $snapshotHashes = @($initialHashes | Where-Object { $_.Path -in $copyPaths -and $_.Path -ne $editorAsmdef })
+    $snapshotHashes = @($initialHashes | Where-Object { $_.Path -in $copyPaths })
     $snapshotChanges = @(Get-Changes $snapshotHashes $projectRoot)
     if ($snapshotChanges.Count) { throw "Snapshot mismatch: $($snapshotChanges -join ', ')" }
     $scriptHash = (Get-FileHash -LiteralPath $PSCommandPath).Hash
@@ -243,8 +236,6 @@ try
         HostPlatform = 'Windows'; BuildTarget = 'Win64'
         ProductionFiles = $initialHashes.Count; CopiedFiles = $copyPaths.Count; RunnerHashes = $runnerHashes
         ScriptSHA256 = $scriptHash
-        AssemblyAdapter = 'Current LiteQuark.Editor.asmdef plus UniTask, LitJson and LiteQuark.Runtime.Addons references in isolated Project only.'
-        AssemblyAdapterSHA256 = (Get-FileHash -LiteralPath $asmdefCopy).Hash
     }
     $state | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $reportRoot 'source-state.json') -Encoding utf8
     Write-Output "Synchronized $($copyPaths.Count) current files; Unity $unityVersion; suites: $($selected -join ', ')"
@@ -254,7 +245,8 @@ try
     Write-Output 'Preparing packages and compiling the isolated project ...'
     $process = Start-Process -FilePath $UnityEditor -ArgumentList @(
         '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64',
-        '-projectPath', ('"' + $projectRoot + '"'), '-logFile', ('"' + $preparationLog + '"')
+        '-projectPath', ('"' + $projectRoot + '"'), '-executeMethod', 'LiteQuark.Editor.ValidationEnvironment.Prepare',
+        '-validationSuites', ($selected -join ','), '-logFile', ('"' + $preparationLog + '"')
     ) -WindowStyle Hidden -PassThru
     Wait-Unity $process $PreparationTimeoutSeconds 'Preparation' $preparationLog
     $preparation.ExitCode = $process.ExitCode

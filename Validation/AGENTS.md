@@ -4,19 +4,19 @@
 
 ## 场景与归属
 
-- 从使用者可观察的结果确定场景。同一业务时间线可有多个断言，优先复用真实输入、资源和时序。廉价的输入差异可参数化。保留与故障机制相应的失败定位。
+- 从使用者可观察的结果确定场景。同一业务时间线可有多个断言，优先复用真实输入、资源和时序。廉价的输入差异可参数化。等待真实 PlayerLoop 用 ValidationWait.Until；手动推进的夹具显式使用 DriveUntil 并指定驱动对象。保留与故障机制相应的失败定位。
 - 只验证通过公开 API 可达的业务场景。需要观察原生资源寿命时可以使用窄探针，不能通过等待内部任务或强制执行其回调制造生产契约。
 - 修改所属 suite 的强类型登记和方法。Core 管理路径、任务、Runtime 和核心对象池，Asset 管理收集、打包、寻址与生命周期，Addons 管理扩展模块及真实 UI 重启链。按模块放置专用探针，删除场景时清理仅由它使用的夹具。
 - Sources 是维护源码。优先使用公开入口和普通 C# 类型，原生时序观察和跨 Assembly-CSharp 的真实集成可保留有明确用途的窄适配。不要通过篡改生产缓存或检查旧方法名缺席来制造场景。
 - Scenarios.json 是两端共用的套件入口和预期场景清单，独立于 C# 中实际运行的用例。场景增删时一起修改清单和实现，保留既有 ID 的含义。每个场景报告 ID、结果、检查数、失败、耗时与证据。清理期间的错误也由当前场景承担。
-- 普通用例通过 ValidationCaseExecution 统一计时、采集日志和记录异常；各套件仍负责自身的清理、预期日志及诊断规则。
+- EditMode 与 PlayMode 测试用 Category 选择套件、Description 保存场景 ID，由 Unity Test Framework 判定成败，FrameworkFixture 记录逐条断言。专用 runner 用 ValidationCaseExecution 采集异常与日志；夹具代为清理的泄漏写入当前场景的 cleanupFailures。
 - 保留 UNITY-SAME-NAME-SCENE-BUNDLES 及其独立诊断的精确触发条件。日常通过数排除以上两项；额外错误、未确认诊断和夹具代为清除的泄漏均应失败。
 
 ## 同步与隔离
 
-- 对当前工作区运行，Unity 版本、依赖声明和锁定版本取自主工程。隔离 Editor asmdef 只在生成副本增加 UniTask、LitJson、LiteQuark.Runtime.Addons 引用。
+- 对当前工作区运行，Unity 版本、依赖声明和锁定版本取自主工程。测试 asmdef 与 asmref 维护在 Sources 下，内部访问只通过隔离副本的声明。主工程的程序集、依赖和测试入口保持独立。
 - 保持 Windows PowerShell 与 macOS 系统 Bash 的同步与退出条件一致。套件判定由 ValidationReport 统一维护，两端读取已完成的结果并使用 Report.html 渲染汇总。macOS 只使用系统依赖。平台专属断言依据宿主能力，测试字符串按其本意保留。
-- 共用 runner 的 paths 和 manifest 在同一 Edit Mode 进程中依次运行，各自创建报告。两端保留套件结论，并核对共享进程退出码是否与整组结论一致。
+- paths/manifest 与 addons/lifecycle 分别共用进程，保留独立报告。addons 及 lifecycle 各自负责 Runtime 生命周期。共用 Bundle 只共享本轮相同目标的构建产物。两端保留套件结论，并核对共享进程退出码是否与整组结论一致。
 - 递归同步 Sources，保留已有文件及目录的 Unity GUID，新项带相应 .meta。写入和递归清理前检查绝对路径及链接，包括失效链接。维护运行锁、过期副本清理、代码路径集合及指纹，检测到外部修改时保留证据。
 - 缓存、报告、Bundle 与锁文件不入库。不读取或清理旧 LiteQuark/SessionValidation 缓存及历史报告。
 

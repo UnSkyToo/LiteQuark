@@ -37,8 +37,7 @@ report_template="$validation_root/Report.html"
 [ -r "$catalog" ] || die "Cannot read scenario manifest: $catalog"
 [ -r "$report_template" ] || die "Cannot read report template: $report_template"
 lock="$validation_root/.validation.lock"
-asmdef=Assets/LiteQuark/Editor/LiteQuark.Editor.asmdef
-test_directory=Assets/LiteQuark/Editor/SessionValidation
+test_directory=Assets/SessionValidation
 unity_version=$(sed -n 's/^m_EditorVersion: //p' "$repository_root/ProjectSettings/ProjectVersion.txt" | tr -d '\r')
 [ -n "$unity_version" ] || die 'Cannot read ProjectVersion.txt.'
 [ -n "$unity_editor" ] || unity_editor="/Applications/Unity/Hub/Editor/$unity_version/Unity.app/Contents/MacOS/Unity"
@@ -84,7 +83,7 @@ snapshot_tree() {
         printf '%s\t%s\n' "$digest" "$relative"
     done < <(find "$root" -type f -print0) | sort
 }
-snapshot_code() { snapshot_tree "$project/Assets" | awk -F '\t' '$2 ~ /\.(cs|asmdef|asmref|dll)(\.meta)?$/ || $2 ~ /^LiteQuark\/Editor\/SessionValidation(\/|\.meta$)/'; }
+snapshot_code() { snapshot_tree "$project/Assets" | awk -F '\t' '$2 ~ /\.(cs|asmdef|asmref|dll)(\.meta)?$/ || $2 ~ /^SessionValidation(\/|\.meta$)/'; }
 copy_changed() {
     owned_path "$2" "$project"
     if ! cmp -s "$1" "$2"; then mkdir -p "$(dirname "$2")"; cp -p "$1" "$2"; fi
@@ -137,7 +136,7 @@ function run(a) {
         });
         var runners = [], groups = Object.create(null);
         suites.forEach(function(entry) {
-            if (requested.indexOf('all') < 0 && requested.indexOf(entry.name) < 0) return;
+            if (requested.indexOf('all') < 0 && requested.indexOf(entry.name) < 0 && requested.indexOf(entry.includeWith) < 0) return;
             if (!groups[entry.runner]) {
                 runners.push(entry.runner);
                 groups[entry.runner] = [];
@@ -145,11 +144,6 @@ function run(a) {
             groups[entry.runner].push(entry.name);
         });
         return runners.map(function(runner) { return runner + '\t' + groups[runner].join(','); }).join('\n');
-    }
-    if (mode === 'asmdef') {
-        var def = load(a[1]);
-        def.references = (def.references || []).concat(['UniTask', 'LitJson', 'LiteQuark.Runtime.Addons']).filter(function(v, i, all) { return all.indexOf(v) === i; });
-        save(a[2], def); return;
     }
     if (mode === 'packages') {
         var expected = load(a[1]).dependencies, actual = load(a[2]).dependencies;
@@ -169,9 +163,7 @@ function run(a) {
             CapturedUtc: new Date().toISOString(), Commit: a[3], Status: read(work + '/status.before'),
             IndexSHA256: a[4], UnityVersion: a[5], HostPlatform: 'macOS', BuildTarget: 'OSXUniversal',
             SelectedSuites: a[6].trim().split(/\s+/), ProductionFiles: rows.length, CopiedFiles: Number(a[7]),
-            RunnerHashes: hashes(work + '/runners.before'), ScriptSHA256: a[8],
-            AssemblyAdapter: 'Current LiteQuark.Editor.asmdef plus UniTask, LitJson and LiteQuark.Runtime.Addons references in isolated Project only.',
-            AssemblyAdapterSHA256: a[9]
+            RunnerHashes: hashes(work + '/runners.before'), ScriptSHA256: a[8]
         });
         var csv = function(v) { return '"' + v.replace(/"/g, '""') + '"'; };
         write(report + '/source-hashes.csv', '"Path","SHA256"\n' + rows.map(function(r) { return csv(r.Path) + ',' + csv(r.SHA256); }).join('\n') + '\n');
@@ -246,6 +238,7 @@ JXA
 plan=$(json_action plan "$catalog" "$requested")
 [ -n "$plan" ] || die 'No suites selected.'
 selected=$(printf '%s\n' "$plan" | cut -f2 | tr ',\n' ' ')
+selected=${selected% }
 
 for generated in Project Reports Bundles Scratch .validation.lock; do owned_path "$validation_root/$generated" "$validation_root"; done
 mkdir "$lock" 2>/dev/null || die 'Validation is already running or a stale .validation.lock exists; check its owner before removing it.'
@@ -290,7 +283,7 @@ trap 'infrastructure_error="Command failed near line $LINENO."; exit 1' ERR
 trap 'infrastructure_error="Interrupted"; exit 130' INT
 trap 'infrastructure_error="Terminated"; exit 143' TERM
 if [ -f "$project/Temp/UnityLockfile" ] && lsof -t "$project/Temp/UnityLockfile" >/dev/null 2>&1; then die 'The isolated project is already open in Unity.'; fi
-for root in "$project/Assets" "$project/ProjectSettings" "$project/Packages" "$reports" "$sources"; do
+for root in "$project/Assets" "$project/ProjectSettings" "$project/Packages" "$reports" "$sources" "$validation_root/Bundles" "$validation_root/Scratch"; do
     if [ -d "$root" ] && [ -n "$(find "$root" -type l -print)" ]; then die "Directory links are not supported: $root"; fi
 done
 snapshot_repository > "$lock/repo.before"
@@ -307,7 +300,7 @@ case " $requested " in
 esac
 printf '%s\n' "$commit" > "$reports/source-commit.txt"
 : > "$lock/allowed"; : > "$lock/completed"; : > "$lock/code.before"; : > "$lock/packages.before"
-json_action state "$reports" "$lock" "$commit" "$index_hash" "$unity_version" "$selected" 0 "$script_hash" ''
+json_action state "$reports" "$lock" "$commit" "$index_hash" "$unity_version" "$selected" 0 "$script_hash"
 json_action preparation "$reports" 0 0 0
 captured=1
 copied_files=0
@@ -315,7 +308,7 @@ while IFS=$'\t' read -r digest relative; do
     case "$relative" in Assets/*|ProjectSettings/*|Packages/*)
         copied_files=$((copied_files + 1))
         printf '%s\n' "$relative" >> "$lock/allowed"
-        [ "$relative" = "$asmdef" ] || copy_changed "$repository_root/$relative" "$project/$relative"
+        copy_changed "$repository_root/$relative" "$project/$relative"
     esac
 done < "$lock/repo.before"
 while IFS=$'\t' read -r digest path; do
@@ -338,10 +331,9 @@ for directory in Assets ProjectSettings Packages; do
         [ "$directory_path" = "$root" ] || rmdir "$directory_path" 2>/dev/null || :
     done < <(find "$root" -depth -type d -print0)
 done
-json_action asmdef "$repository_root/$asmdef" "$project/$asmdef"
 snapshot_code > "$lock/code.before"
 copied=1
-json_action state "$reports" "$lock" "$commit" "$index_hash" "$unity_version" "$selected" "$copied_files" "$script_hash" "$(hash_file "$project/$asmdef")"
+json_action state "$reports" "$lock" "$commit" "$index_hash" "$unity_version" "$selected" "$copied_files" "$script_hash"
 
 run_unity() {
     local limit=$1 log=$2 started=$SECONDS last_progress=$SECONDS
@@ -367,7 +359,7 @@ run_unity() {
 }
 printf 'Synchronized %s current files; Unity %s; suites: %s\n' "$copied_files" "$unity_version" "$selected"
 started=$SECONDS
-run_unity "$preparation_timeout" "$reports/prepare.log" -quit
+run_unity "$preparation_timeout" "$reports/prepare.log" -quit -executeMethod LiteQuark.Editor.ValidationEnvironment.Prepare -validationSuites "${selected// /,}"
 json_action preparation "$reports" 0 "$unity_exit" "$((SECONDS - started))"
 [ "$unity_exit" = 0 ] || die "Preparation failed (exit $unity_exit). See prepare.log"
 json_action packages "$repository_root/Packages/packages-lock.json" "$project/Packages/packages-lock.json"

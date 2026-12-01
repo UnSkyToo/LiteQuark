@@ -9,114 +9,21 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using System.Threading;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
-    internal abstract partial class BundleValidation
+    internal abstract class BundleValidation
     {
-        protected const string PendingKey = "LiteQuark.SessionValidation.Pending";
-        protected const string Fixture = "Assets/__session_validation";
-        protected const string TextPath = "assets/__session_validation/payload.txt";
-        protected const string SecondTextPath = "assets/__session_validation/second.txt";
-        protected const string BinaryConfigPath = "assets/__session_validation/config.bytes";
-        protected const string PrefabPath = "assets/__session_validation/a.prefab";
-        protected const string MaterialPath = "assets/__session_validation/shared.mat";
-        protected const string AudioPath = "assets/__session_validation/tone.wav";
-        protected const string EffectPath = "assets/__session_validation/effect.prefab";
-        protected const string ScenePath = "assets/__session_validation/validation_scene.unity";
-        protected const string EditorSceneFolder = "Assets/StandaloneAssets/_session_validation";
-        protected const string EditorScenePath = EditorSceneFolder + "/editor_validation_scene.unity";
         protected const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-        protected static string Root => Directory.GetParent(Application.dataPath).Parent.FullName;
-        protected static string BundleFolder => Path.Combine(Root, "Bundles", SessionState.GetString(PendingKey + ".Suite", "tasks"));
-        protected static readonly ValidationReport Results = new();
         protected static Harness Current;
-        private static bool _running;
         protected static ValidationCase _case;
 
-        protected static void BeginSuite(string suite, Func<AssetBundleBuild[]> media = null)
-        {
-            try
-            {
-                SessionState.SetString(PendingKey + ".Suite", suite);
-                BuildFixtures(suite, media);
-                SessionState.SetBool(PendingKey, true);
-                EditorApplication.EnterPlaymode();
-            }
-            catch (Exception ex)
-            {
-                Results.fatalError = ex.ToString();
-                Debug.LogException(ex);
-                Results.Finish(suite);
-            }
-        }
+        protected static UniTask DriveAssetsUntil(Func<bool> ready, string operation, float seconds = 12f)
+            => ValidationWait.DriveUntil(ready, operation, TickAssetFixture, seconds);
 
-        protected static void Resume(string suite, Func<UniTask> scenarios)
+        protected static void TickAssetFixture()
         {
-            void Start()
-            {
-                if (_running || !EditorApplication.isPlaying || !SessionState.GetBool(PendingKey, false) ||
-                    SessionState.GetString(PendingKey + ".Suite", string.Empty) != suite) return;
-                _running = true;
-                SessionState.SetBool(PendingKey, false);
-                RunAll(scenarios).Forget();
-            }
-
-            EditorApplication.playModeStateChanged += state => { if (state == PlayModeStateChange.EnteredPlayMode) Start(); };
-            EditorApplication.delayCall += Start;
-        }
-
-        private static async UniTask RunAll(Func<UniTask> scenarios)
-        {
-            try
-            {
-                new GameObject("SessionValidationLauncher").AddComponent<LiteLauncher>();
-                var deadline = Time.realtimeSinceStartup + 30;
-                while (LiteRuntime.Instance.State != LiteRuntime.RuntimeState.Running)
-                {
-                    if (Time.realtimeSinceStartup > deadline) throw new Exception("Runtime startup timed out.");
-                    await UniTask.Yield();
-                }
-                await scenarios();
-            }
-            catch (Exception ex)
-            {
-                Results.fatalError = ex.ToString();
-            }
-            finally
-            {
-                Results.Finish(SessionState.GetString(PendingKey + ".Suite", string.Empty));
-            }
-        }
-
-        protected static async UniTask Run(string id, Func<UniTask> action, params string[] expected)
-        {
-            using (var execution = new ValidationCaseExecution(Results, id))
-            {
-                _case = execution.Result;
-                LiteRuntime.Setting.Asset.EnableRetain = true;
-                LiteRuntime.Setting.Asset.BundleRetainTime = 300;
-                await execution.RunAsync(action, Cleanup);
-                execution.RejectUnexpectedErrors(expected);
-            }
-            Debug.Log("SESSION_VALIDATION " + (_case.passed ? "PASS " : "FAIL ") + id);
-            Results.Save(SessionState.GetString(PendingKey + ".Suite", string.Empty));
-            _case = null;
-        }
-
-        protected static async UniTask Wait(Func<bool> predicate, string operation, float seconds = 12)
-        {
-            var end = Time.realtimeSinceStartup + seconds;
-            while (!predicate())
-            {
-                if (Time.realtimeSinceStartup > end) throw new TimeoutException(operation);
-                await Frame();
-            }
-        }
-
-        protected static async UniTask Frame()
-        {
-            await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
             if (Current != null && !Current.Disposed) Current.Provider.Tick(0);
         }
 
@@ -132,23 +39,23 @@ namespace LiteQuark.Editor
                 if (!string.IsNullOrEmpty(_case.failure) && scene.IsValid() && scene.isLoaded)
                 {
                     // Test isolation only: do not let a failed production ownership path contaminate later cases.
-                    _case.evidence.Add("Harness-only cleanup of leaked fixture Scene " + scene.name + "#" + scene.handle +
+                    _case.CleanupFailed("Harness-only cleanup of leaked fixture Scene " + scene.name + "#" + scene.handle +
                         "; this is not counted as successful production cleanup.");
                     SceneManager.UnloadSceneAsync(scene);
                 }
                 try
                 {
-                    await Wait(() => !scene.IsValid() || !scene.isLoaded, "Scene cleanup", 15);
+                    await DriveAssetsUntil(() => !scene.IsValid() || !scene.isLoaded, "Scene cleanup", 15);
                 }
                 catch (TimeoutException ex)
                 {
                     _case.Fail("Production scene cleanup did not finish: " + scene.name + "#" + scene.handle + "\n" + ex);
                     if (scene.IsValid() && scene.isLoaded)
                     {
-                        _case.evidence.Add("Harness-only cleanup after timeout for Scene " + scene.name + "#" + scene.handle +
+                        _case.CleanupFailed("Harness-only cleanup after timeout for Scene " + scene.name + "#" + scene.handle +
                             "; the production cleanup failure remains a failed case.");
                         SceneManager.UnloadSceneAsync(scene);
-                        await Wait(() => !scene.IsValid() || !scene.isLoaded, "Harness scene isolation cleanup", 15);
+                        await DriveAssetsUntil(() => !scene.IsValid() || !scene.isLoaded, "Harness scene isolation cleanup", 15);
                     }
                 }
             }
@@ -160,8 +67,7 @@ namespace LiteQuark.Editor
             foreach (var bundle in Current.Locater.Opened)
             {
                 if (bundle == null) continue;
-                _case.evidence.Add("Harness-only cleanup of native Bundle " + bundle.name);
-                _case.Fail("Fixture shutdown left a native Bundle loaded.");
+                _case.CleanupFailed("Harness-only cleanup of native Bundle " + bundle.name);
                 bundle.Unload(true);
             }
             Current = null;
@@ -179,16 +85,6 @@ namespace LiteQuark.Editor
         protected static void Set(object target, string field, object value) => target.GetType().GetField(field, Private).SetValue(target, value);
 
         protected static void Check(bool condition, string message) => _case.Check(condition, message);
-
-        protected static async UniTask WaitWithoutLoaderTick(Func<bool> predicate, string operation)
-        {
-            var deadline = Time.realtimeSinceStartup + 12f;
-            while (!predicate())
-            {
-                if (Time.realtimeSinceStartup > deadline) throw new TimeoutException(operation);
-                await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
-            }
-        }
 
         protected static List<ITask> TaskSnapshot()
         {
@@ -212,7 +108,7 @@ namespace LiteQuark.Editor
         protected static async UniTask ReleaseGates(List<GateTask> gates)
         {
             foreach (var task in gates) task.Cancel();
-            await Wait(() => gates.All(task => task.Disposed), "Gate tasks retired");
+            await DriveAssetsUntil(() => gates.All(task => task.Disposed), "Gate tasks retired");
         }
 
         protected sealed class GateTask : BaseTask
@@ -241,7 +137,7 @@ namespace LiteQuark.Editor
             {
                 if (Disposed) return;
                 var shutdown = Assets.DisposeAsync();
-                await Wait(() => shutdown.Status.IsCompleted(), "Asset fixture shutdown");
+                await DriveAssetsUntil(() => shutdown.Status.IsCompleted(), "Asset fixture shutdown");
                 await shutdown;
                 Disposed = true;
             }

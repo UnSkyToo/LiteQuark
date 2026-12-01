@@ -7,8 +7,10 @@ Validation — LiteQuark 隔离验证
     bash ./Validation/Run-Validation.sh
     bash ./Validation/Run-Validation.sh --suite paths,manifest,collector
 
-  默认执行全部 suite。paths 和 manifest 同时选中时共用一个 Edit Mode Unity 进程，
-  也可单独选跑。其他 suite 各自启动 Unity。
+  默认执行全部 suite。paths、manifest 使用 Unity Test Framework 的 Edit Mode；services
+  使用 Play Mode，单跑 services 可验证 Data 和 HTTP，无需构建 Bundle。选择 addons 同时运行 services。
+  paths 与 manifest 共用一个进程。addons 与 lifecycle 同时选中时共用一个 Play Mode 进程，
+  每个 suite 单独启动和关闭 Runtime，各自写报告。collector、tasks、loading 各自启动 Unity。
   指定 Editor 用 -UnityEditor / --unity-editor。准备阶段超时用
   -PreparationTimeoutSeconds / --preparation-timeout-seconds（默认 1800 秒），
   每个 suite 进程超时用 -TimeoutSeconds / --timeout-seconds（默认 600 秒）；共用进程共用该时限。
@@ -29,12 +31,15 @@ Validation — LiteQuark 隔离验证
   manifest   资源身份、依赖 ID、重复导出与 Hash/Flat 文件名。
   collector  收集、分包冲突、增量发布与失败保留、Viewer 数据、Play Mode 快照和真实 UPM 依赖构建。
   tasks      Core Play Mode 验证，包括任务、Timer、Action、Event、对象池、Launcher、日志和 Runtime 生命周期。
-             包含 Demo 退场及 LiteBattle 的同帧相机和 HUD 验证。
+             包含 Demo 退出 Play Mode 和 Launcher 同帧分发 Tick、LateTick 的验证。
   loading    寻址、后端选择、清单启动与取消、Remote 回环下载和原生场景限制。
   lifecycle  资源 Handle、依赖、缓存、场景所有权、关闭与重载，以及优先级和并发额度。
-  addons     UI、Audio、Effect、HTTP、Data 和 Config；含真实 Bundle 下 UI 跨重启重开。
+  services   Data Provider、存储、HTTP 并发、重试、拦截器和文件传输。保留原 addons/... 场景 ID。
+  addons     UI、Audio、Effect 和 Config，含真实 Bundle 下 UI 跨重启重开。
 
 判定与边界
+  选齐同一 NUnit 测试程序集的所有 suite 时，运行前核对整个程序集的 Category 和场景 ID。
+  单选其中一部分时按 Category 筛选。fixture 自身的初始化或清理错误计入它覆盖的 suite。
   Unity 侧用同一份判定逻辑比对预期与实际 ID；缺失、重复、意外 ID 或清理失败均阻断验证。
   两端入口只接收已完成的结果，编译失败、Unity 版本不符或异常退出也会失败。
   日常回归、已知限制和独立诊断分别计数。唯一允许的限制是 UNITY-SAME-NAME-SCENE-BUNDLES：
@@ -47,8 +52,11 @@ Validation — LiteQuark 隔离验证
   即时重启仅覆盖已有用例，具体加载状态和模块组合见对应源码。
 
 隔离与输出
-  验证使用当前工作区（含未提交源码）及 Sources，在本目录的 Project 中运行；
-  入口校验主工程、Git 状态、验证输入、生成代码和隔离 Packages 文件集合。隔离维护细节见 AGENTS.md。
+  入口将当前工作区（含未提交源码）的 Assets、Packages、ProjectSettings 原样复制到 Project，
+  再将 Sources 同步到 Project/Assets/SessionValidation。测试程序集和内部 API 的访问声明均位于隔离副本。
+  准备阶段为副本设置专用的公司名和产品名，分隔 PlayerPrefs 与持久化文件。tasks、addons、
+  lifecycle 使用本轮一次构建的 Bundles/common；媒体和场景按所选 suite 加入。loading 的对照包独立构建。
+  入口核对主工程、Git 状态、验证输入、生成代码和隔离 Packages 文件集合。隔离维护细节见 AGENTS.md。
 
   Reports/verification-report.html    两端由 Report.html 生成的本次运行汇总与日志链接
   Reports/summary.json                数量、分类、准备及隔离结果

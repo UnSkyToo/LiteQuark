@@ -48,7 +48,7 @@ namespace LiteQuark.Editor
             finally
             {
                 try { await cleanup(); }
-                catch (Exception ex) { Result.Fail("Cleanup: " + ex); }
+                catch (Exception ex) { Result.CleanupFailed("Cleanup: " + ex); }
             }
         }
 

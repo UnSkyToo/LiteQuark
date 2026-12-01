@@ -9,11 +9,27 @@ using UnityEngine;
 
 namespace LiteQuark.Editor
 {
-    internal abstract partial class BundleValidation
+    internal static partial class BundleFixtures
     {
-        internal static void BuildFixtures(string suite, Func<AssetBundleBuild[]> media = null)
+        internal const string Fixture = "Assets/__session_validation";
+        internal const string TextPath = "assets/__session_validation/payload.txt";
+        internal const string SecondTextPath = "assets/__session_validation/second.txt";
+        internal const string BinaryConfigPath = "assets/__session_validation/config.bytes";
+        internal const string PrefabPath = "assets/__session_validation/a.prefab";
+        internal const string MaterialPath = "assets/__session_validation/shared.mat";
+        internal const string AudioPath = "assets/__session_validation/tone.wav";
+        internal const string EffectPath = "assets/__session_validation/effect.prefab";
+        internal const string ScenePath = "assets/__session_validation/validation_scene.unity";
+        internal const string EditorSceneFolder = "Assets/StandaloneAssets/_session_validation";
+        internal const string EditorScenePath = EditorSceneFolder + "/editor_validation_scene.unity";
+        internal static string BundleFolder => Path.Combine(ValidationEnvironment.Root, "Bundles", "common");
+
+        internal static void PrepareFixtures()
         {
-            SessionState.SetString(PendingKey + ".Suite", suite);
+            var selected = ValidationEnvironment.SelectedSuites();
+            var suites = selected.Where(name => name == "tasks" || name == "lifecycle" || name == "addons").ToArray();
+            if (suites.Length == 0) return;
+            var scenes = suites.Contains("lifecycle");
             if (AssetDatabase.IsValidFolder(Fixture))
             {
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -41,7 +57,7 @@ namespace LiteQuark.Editor
                 Build("text.ab", "payload.txt", "second.txt"), Build("b.ab", "shared.mat"),
                 Build("a.ab", "a.prefab"), Build("c.ab", "c.prefab")
             };
-            if (suite == "lifecycle")
+            if (scenes)
             {
                 Directory.CreateDirectory(EditorSceneFolder);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -54,20 +70,25 @@ namespace LiteQuark.Editor
                 EditorSceneManager.SaveScene(host, EditorSceneFolder + "/host.unity");
                 builds.Add(Build("scene.ab", "validation_scene.unity"));
             }
-            if (media != null) builds.AddRange(media());
+            if (suites.Contains("addons")) builds.AddRange(BuildMedia());
             AssetDatabase.SaveAssets();
             var manifest = BuildPipeline.BuildAssetBundles(BundleFolder, builds.ToArray(),
                 BuildAssetBundleOptions.UncompressedAssetBundle, ValidationEnvironment.BundleTarget);
             if (manifest == null) throw new Exception("Fixture bundle build failed.");
             if (!manifest.GetAllDependencies("a.ab").Contains("b.ab") ||
                 !manifest.GetAllDependencies("c.ab").Contains("b.ab") ||
-                (suite == "lifecycle" && !manifest.GetAllDependencies("scene.ab").Contains("b.ab")))
+                (scenes && !manifest.GetAllDependencies("scene.ab").Contains("b.ab")))
                 throw new Exception("Fixtures did not produce the required real shared dependency.");
-            File.WriteAllText(Path.Combine(ValidationEnvironment.Reports(suite), "fixture-dependencies.txt"),
-                string.Join("\n", manifest.GetAllAssetBundles().Select(b => b + " -> " + string.Join(",", manifest.GetAllDependencies(b)))));
+            var dependencies = string.Join("\n", manifest.GetAllAssetBundles().Select(b => b + " -> " + string.Join(",", manifest.GetAllDependencies(b))));
+            foreach (var suite in suites)
+            {
+                var report = Directory.CreateDirectory(ValidationEnvironment.Reports(suite));
+                File.WriteAllText(Path.Combine(report.FullName, "fixture-dependencies.txt"), dependencies);
+            }
+            Debug.Log("Built shared fixture bundles for " + string.Join(", ", suites));
         }
 
-        protected static AssetBundleBuild Build(string bundle, params string[] assets) =>
+        private static AssetBundleBuild Build(string bundle, params string[] assets) =>
             new() { assetBundleName = bundle, assetNames = assets.Select(asset => Fixture + "/" + asset).ToArray() };
     }
 }

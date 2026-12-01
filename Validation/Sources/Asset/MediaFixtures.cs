@@ -7,7 +7,7 @@ using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor
 {
-    internal sealed partial class AddonsValidationRunner : BundleValidation
+    internal static partial class BundleFixtures
     {
         private static AssetBundleBuild[] BuildMedia()
         {

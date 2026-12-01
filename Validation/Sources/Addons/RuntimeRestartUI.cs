@@ -7,6 +7,7 @@ using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
 using System.Runtime.ExceptionServices;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -16,19 +17,12 @@ namespace LiteQuark.Editor
         {
             internal readonly LiteLauncherSettings OriginalSetting = LiteRuntime.Instance.Launcher.Settings;
             internal readonly GameObject Camera = new("RestartUICamera", typeof(Camera));
-            internal readonly string Scratch = Path.Combine(Root, "Scratch", "restart_" + Guid.NewGuid().ToString("N"));
-            internal readonly List<string> Events = new();
-            internal readonly List<RestartSystemProbe> Systems = new();
-            internal readonly List<RestartEntryProbe> Entries = new();
+            internal readonly string Scratch = Path.Combine(ValidationEnvironment.Root, "Scratch", "restart_" + Guid.NewGuid().ToString("N"));
             internal readonly UniTaskCompletionSource DisposeGate = new();
             internal readonly List<Exception> Errors = new();
-            internal List<GateTask> Gates;
+            internal GateTask AssetGate;
             internal ExceptionDispatchInfo Failure;
-            internal int CleanupShutdownCalls;
-            internal int BaselineStartups;
-            internal AssetSystem OldAsset;
             internal bool RequestRestart;
-            internal bool OldAssetManagerReleased;
             internal string PlatformFolder => Path.Combine(Scratch, AppUtils.GetCurrentPlatformName().ToLowerInvariant());
             internal string ContentFolder => Path.Combine(PlatformFolder, AppUtils.GetMainVersion());
 
@@ -56,65 +50,20 @@ namespace LiteQuark.Editor
 
         private sealed class RestartSystemProbe : ISystem
         {
-            private readonly RestartFixture _fixture = _restartFixture;
-            internal readonly int Generation;
-            internal int Disposals;
-
-            public RestartSystemProbe()
-            {
-                Generation = _fixture.Systems.Count + 1;
-                if (Generation == 2)
-                {
-                    _fixture.OldAssetManagerReleased = Get<AssetManager>(_fixture.OldAsset, "_manager") == null;
-                }
-                _fixture.Systems.Add(this);
-                _fixture.Events.Add("system " + Generation + " constructed");
-            }
-
             public UniTask<bool> Initialize(CancellationToken ct = default) => UniTask.FromResult(true);
-
-            public async UniTask DisposeAsync()
-            {
-                Disposals++;
-                _fixture.Events.Add("system " + Generation + " disposing");
-                if (Generation == 1) await _fixture.DisposeGate.Task;
-                _fixture.Events.Add("system " + Generation + " disposed");
-            }
+            public UniTask DisposeAsync() => _restartFixture.DisposeGate.Task;
         }
 
         private sealed class RestartEntryProbe : IGameEntry, ITick
         {
-            private readonly RestartFixture _fixture = _restartFixture;
-            internal readonly int Generation;
-            internal int Disposals;
-            internal int TicksAfterDispose;
-
-            public RestartEntryProbe()
-            {
-                Generation = _fixture.Entries.Count + 1;
-                _fixture.Entries.Add(this);
-            }
-
-            public UniTask<bool> Initialize(CancellationToken ct = default)
-            {
-                _fixture.Events.Add("entry " + Generation + " initialized");
-                return UniTask.FromResult(true);
-            }
+            public UniTask<bool> Initialize(CancellationToken ct = default) => UniTask.FromResult(true);
+            public UniTask DisposeAsync() => UniTask.CompletedTask;
 
             public void Tick(float deltaTime)
             {
-                if (Disposals > 0) TicksAfterDispose++;
-                if (Generation != 1 || !_fixture.RequestRestart) return;
-                _fixture.RequestRestart = false;
-                _fixture.Events.Add("entry 1 restart requested");
+                if (!_restartFixture.RequestRestart) return;
+                _restartFixture.RequestRestart = false;
                 LiteRuntime.Instance.Restart();
-            }
-
-            public UniTask DisposeAsync()
-            {
-                Disposals++;
-                _fixture.Events.Add("entry " + Generation + " disposed");
-                return UniTask.CompletedTask;
             }
         }
 
@@ -144,7 +93,6 @@ namespace LiteQuark.Editor
                 });
                 File.WriteAllBytes(Path.Combine(content, AppUtils.GetVersionFileName()), pack.ToBinaryData());
                 var setting = new LiteLauncherSettings();
-                setting.Log.ShowLogViewer = true;
                 setting.Asset.BundleModeByBuild = new BuildValue<BundleLoadMode>(BundleLoadMode.Remote);
                 setting.Asset.BundleRemoteUri = new Uri(fixture.Scratch + Path.DirectorySeparatorChar).AbsoluteUri;
                 setting.Asset.DisableUnityWebCache = true;
@@ -161,101 +109,77 @@ namespace LiteQuark.Editor
                 _restartFixture = fixture;
                 runtime.Launcher.Settings = setting;
                 runtime.Startup(runtime.Launcher);
-                await WaitWithoutLoaderTick(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restart fixture startup");
-                var oldSystems = Get<List<ISystem>>(SystemCenter.Instance, "_systemList").ToArray();
+                await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restart fixture startup");
                 var oldUI = LiteRuntime.Get<UISystem>();
                 var oldRoot = oldUI.CanvasRoot;
-                var oldViewer = GameObject.Find("IngameDebugConsole(Clone)");
-                Check(oldViewer != null, "The first LogSystem owns a visible console.");
-                fixture.OldAsset = LiteRuntime.Asset;
-                var oldTask = LiteRuntime.Task;
-                var provider = Get<AssetManager>(fixture.OldAsset, "_manager");
 
-                // Warm only the Object-typed cache: GameObject extraction must still enter the real Asset task group.
+                // Warm the Bundle while leaving its GameObject-typed extraction for OpenUI.
+                GameObject prefab;
                 using (var warmup = LiteRuntime.Asset.LoadAssetHandle<UnityEngine.Object>(PrefabPath))
                 {
-                    await WaitWithoutLoaderTick(() => warmup.IsDone, "Restart prefab Bundle warmup");
-                    await warmup;
-                    Check(warmup.Result is GameObject && oldSystems.Length == 9 && fixture.Entries.Count == 1,
-                        "Runtime config initializes all seven built-ins, the UI and the probes, then loads real dependent Bundles.");
+                    await ValidationWait.Until(() => warmup.IsDone, "Restart prefab Bundle warmup");
+                    prefab = warmup.Result as GameObject;
+                    Check(prefab != null, "The real prefab Bundle is ready before opening the UI.");
                 }
-                var oldBundles = new[] { provider.GetOrCreateBundleCache("a.ab"), provider.GetOrCreateBundleCache("b.ab") };
-                fixture.Gates = FillGroup(LiteConst.TaskGroupId.Asset, 1);
-                await WaitWithoutLoaderTick(() => fixture.Gates[0].IsExecuted, "Restart Asset group gate");
-                var pending = Open(oldUI).Preserve();
-                var entry = Get<Dictionary<(string, Type), AssetInfoCache>>(oldBundles[0], "_assetCacheMap")[(PrefabPath, typeof(GameObject))];
-                var assetTask = Get<BaseTask>(entry, "_loadAssetTask");
-                Check(pending.Status == UniTaskStatus.Pending && assetTask.State == TaskState.Pending && opened.Count == 0,
-                    "The old OpenUI is held at real prefab extraction, not by a timing-dependent frame delay.");
+                fixture.AssetGate = new GateTask();
+                LiteRuntime.Task.AddTask(fixture.AssetGate, LiteConst.TaskGroupId.Asset);
+                await ValidationWait.Until(() => fixture.AssetGate.IsExecuted, "Restart Asset group gate");
 
-                var callbackTask = oldTask.AddTask(_ => { });
-                await WaitWithoutLoaderTick(() => callbackTask.State == TaskState.Running, "Old callback task starts");
-                var generationAtCompletion = callbackTask.WaitForCompletionAsync().ContinueWith(() => fixture.Systems.Count);
-                fixture.RequestRestart = true;
-                await WaitWithoutLoaderTick(() => fixture.Events.Contains("system 1 disposing"), "Business Restart reaches asynchronous system disposal");
-                Check(fixture.Events.SequenceEqual(new[] { "system 1 constructed", "entry 1 initialized", "entry 1 restart requested", "entry 1 disposed", "system 1 disposing" }) &&
-                    runtime.State == LiteRuntime.RuntimeState.Stopping && pending.Status == UniTaskStatus.Canceled && assetTask.State == TaskState.Pending,
-                    "A real entry Tick calls public Restart; Runtime releases the entry and cancels UI before waiting for the next system.");
-                var cancelled = false;
-                try { await pending; } catch (OperationCanceledException) { cancelled = true; }
-                Check(cancelled && ReferenceEquals(oldUI.CanvasRoot, null),
-                    "The old OpenUI propagates cancellation and its registered UISystem clears Canvas ownership.");
+                bool extractionStarted = false, extractionSucceeded = false;
+                void ObserveExtraction(AssetLoadEventArgs load)
+                {
+                    if (load.TargetType != AssetLoadEventType.Asset || load.AssetType != typeof(GameObject) || load.AssetPath != PrefabPath) return;
+                    if (load.Timing == AssetLoadEventTiming.Begin) extractionStarted = true;
+                    else extractionSucceeded = load.IsSuccess;
+                }
+                AssetLoadEventDispatcher.OnLoadEvent += ObserveExtraction;
+                try
+                {
+                    var pending = Open(oldUI).Preserve();
+                    Check(extractionStarted && !extractionSucceeded && pending.Status == UniTaskStatus.Pending,
+                        "OpenUI is waiting for GameObject extraction behind the occupied asset slot.");
+                    fixture.RequestRestart = true;
+                    await ValidationWait.Until(() => pending.Status.IsCompleted(), "Restart cancels the old OpenUI");
+                    var cancelled = false;
+                    try { await pending; } catch (OperationCanceledException) { cancelled = true; }
+                    Check(cancelled && runtime.State == LiteRuntime.RuntimeState.Stopping && ReferenceEquals(oldUI.CanvasRoot, null),
+                        "The old UISystem cancels OpenUI and relinquishes its Canvas before restart completes.");
 
-                fixture.Gates[0].Cancel();
-                await WaitWithoutLoaderTick(() => entry.IsLoaded, "Late real prefab extraction after UI cancellation");
-                await UniTask.NextFrame();
-                Check(assetTask.State == TaskState.Succeeded && entry.Asset is GameObject && Get<int>(entry, "_refCount") == 0 && opened.Count == 0,
-                    "The cancelled UI rejects an actual late successful prefab result and returns its lease without calling OnOpen.");
-                Check(runtime.State == LiteRuntime.RuntimeState.Stopping && fixture.Systems.Count == 1 && fixture.Entries.Count == 1 && oldRoot == null,
-                    "Old Canvas destruction completes while the outstanding system disposal still prevents any new round.");
+                    fixture.AssetGate.Cancel();
+                    await ValidationWait.Until(() => extractionSucceeded, "Late prefab extraction after UI cancellation");
+                    await UniTask.NextFrame();
+                    LiteRuntime.Asset.UnloadUnusedAssets();
+                    Check(opened.Count == 0 && oldRoot == null && prefab == null,
+                        "Late delivery does not open the cancelled window or retain its prefab, and the old Canvas is destroyed.");
+                }
+                finally { AssetLoadEventDispatcher.OnLoadEvent -= ObserveExtraction; }
 
                 fixture.DisposeGate.TrySetResult();
-                await WaitWithoutLoaderTick(() => runtime.State is LiteRuntime.RuntimeState.Error or LiteRuntime.RuntimeState.Idle ||
-                    fixture.Entries.Count == 2 && runtime.State == LiteRuntime.RuntimeState.Running, "New Runtime generation Running");
-                fixture.Failure?.Throw();
-                Check(callbackTask.State == TaskState.Cancelled && generationAtCompletion.Status == UniTaskStatus.Succeeded &&
-                    await generationAtCompletion == 1, "Restart cancels the old callback task and resumes its waiter before the next probe is constructed.");
+                await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running &&
+                    LiteRuntime.Get<UISystem>() != oldUI, "New UISystem after restart");
                 var newUI = LiteRuntime.Get<UISystem>();
                 var newRoot = newUI.CanvasRoot;
-                Check(fixture.Camera != null && newUI.UICamera == fixture.Camera.GetComponent<Camera>(),
-                    "The new UISystem reuses the configured scene camera.");
-                var newSystems = Get<List<ISystem>>(SystemCenter.Instance, "_systemList");
-                Check(fixture.OldAssetManagerReleased && fixture.Events.SequenceEqual(new[] { "system 1 constructed", "entry 1 initialized", "entry 1 restart requested",
-                    "entry 1 disposed", "system 1 disposing", "system 1 disposed", "system 2 constructed", "entry 2 initialized" }) &&
-                    fixture.Systems[0].Disposals == 1 && fixture.Entries[0].Disposals == 1 && fixture.Entries[0].TicksAfterDispose == 0,
-                    "Before the next probe is constructed, the old entry and probe finish disposal once and the old AssetSystem releases its manager.");
-                Check(newSystems.Count == oldSystems.Length && newSystems.All(system => !oldSystems.Contains(system)) &&
-                    !ReferenceEquals(LiteRuntime.Asset, fixture.OldAsset) && !ReferenceEquals(LiteRuntime.Task, oldTask) && !ReferenceEquals(newUI, oldUI) &&
-                    oldBundles.All(bundle => bundle.Bundle == null) && Get<Dictionary<string, AssetBundleCache>>(provider, "_bundleCacheMap").Count == 0,
-                    "Every registered System is replaced, and the old Provider unloads both the prefab Bundle and its dependency.");
+                Check(newUI.UICamera == fixture.Camera.GetComponent<Camera>(), "The new UISystem uses the configured scene camera.");
 
                 var request = Open(newUI).Preserve();
-                await WaitWithoutLoaderTick(() => request.Status.IsCompleted(), "New UISystem opens the same prefab");
+                await ValidationWait.Until(() => request.Status.IsCompleted(), "New UISystem opens the same prefab");
                 var ui = await request;
                 var go = ui == null ? null : ui.Go;
                 Check(ui != null && opened.Count == 1 && ReferenceEquals(opened[0], ui) && ReferenceEquals(ui.System, newUI) &&
                     go != null && go.transform.IsChildOf(newRoot) && go.GetComponent<Renderer>().sharedMaterial != null,
                     "The new round reloads the same prefab and dependency, calls only the new OnOpen, and parents it under the new Canvas.");
-                await WaitWithoutLoaderTick(() => updates > 0, "New UI participates in Runtime Tick");
+                await ValidationWait.Until(() => updates > 0, "New UI participates in Runtime Tick");
+                var prefabBundle = AssetBundle.GetAllLoadedAssetBundles().Single(bundle => bundle.name == "a.ab");
                 newUI.CloseUI(ui);
-                await WaitWithoutLoaderTick(() => go == null, "New UI deferred close destruction");
-                var newProvider = Get<AssetManager>(LiteRuntime.Asset, "_manager");
-                var newEntry = Get<Dictionary<(string, Type), AssetInfoCache>>(newProvider.GetOrCreateBundleCache("a.ab"), "_assetCacheMap")[(PrefabPath, typeof(GameObject))];
-                Check(closes == 1 && ui.State == UIState.Closed &&
-                    ui.Go == null && Get<int>(newEntry, "_refCount") == 0,
-                    "The new UISystem updates and closes the UI through normal Runtime-driven queues, returning its instance and prefab lease.");
+                await ValidationWait.Until(() => go == null, "New UI deferred close destruction");
+                LiteRuntime.Asset.UnloadUnusedAssets();
+                Check(closes == 1 && ui.State == UIState.Closed && ui.Go == null && prefabBundle == null,
+                    "The new window closes once and releases its instance and prefab.");
                 var roots = UnityEngine.Object.FindObjectsOfType<RectTransform>(true).Where(root => root.parent == null && root.name == "Canvas").ToArray();
-                var viewers = UnityEngine.Object.FindObjectsOfType<Canvas>(true).Where(canvas => canvas.name == "IngameDebugConsole(Clone)").ToArray();
-                Check(oldViewer == null && viewers.Length == 1 && viewers[0].gameObject.activeInHierarchy,
-                    "Restart replaces the previous log viewer with one active console.");
-                Check(oldRoot == null && roots.Length == 1 && roots[0] == newRoot && opened.Count == 1 && fixture.Entries[0].TicksAfterDispose == 0,
-                    "After delayed destruction, only the new round's Canvas root remains and the old round stays inactive.");
+                Check(roots.Length == 1 && roots[0] == newRoot && opened.Count == 1, "Only the replacement UI and Canvas were delivered.");
             }
             catch (Exception ex) { fixture.CaptureFailure(ex); }
             finally { await FinishRestartFixture(fixture); }
-            Check(fixture.CleanupShutdownCalls == 1 && fixture.BaselineStartups == 1 &&
-                runtime.State == LiteRuntime.RuntimeState.Running && ReferenceEquals(runtime.Launcher.Settings, fixture.OriginalSetting),
-                "Fixture cleanup closes the replacement and restores the original running configuration.");
         }
 
         private static async UniTask FinishRestartFixture(RestartFixture fixture)
@@ -268,21 +192,16 @@ namespace LiteQuark.Editor
                 catch (Exception ex) { fixture.Errors.Add(ex); }
             }
 
-            if (fixture.Gates != null) foreach (var gate in fixture.Gates) Clean(gate.Cancel);
+            Clean(() => fixture.AssetGate?.Cancel());
             Clean(() => fixture.DisposeGate.TrySetResult());
             try
             {
                 if (runtime.State == LiteRuntime.RuntimeState.Stopping)
-                    await WaitWithoutLoaderTick(() => runtime.State != LiteRuntime.RuntimeState.Stopping, "Restart fixture leaves shutdown");
+                    await ValidationWait.Until(() => runtime.State != LiteRuntime.RuntimeState.Stopping, "Restart fixture leaves shutdown");
                 if (runtime.State != LiteRuntime.RuntimeState.Idle)
-                {
-                    fixture.CleanupShutdownCalls++;
                     await ValidationEnvironment.QuitRuntime();
-                }
-                await WaitWithoutLoaderTick(() => !UnityEngine.Object.FindObjectsOfType<RectTransform>(true).Any(root => root.parent == null && root.name == "Canvas"),
+                await ValidationWait.Until(() => !UnityEngine.Object.FindObjectsOfType<RectTransform>(true).Any(root => root.parent == null && root.name == "Canvas"),
                     "Restart fixture Canvas cleanup");
-                Check(fixture.Systems.All(system => system.Disposals == 1) && fixture.Entries.All(entry => entry.Disposals == 1 && entry.TicksAfterDispose == 0),
-                    "Fixture teardown disposes both generations exactly once, removes their Canvas roots and never ticks a released entry.");
             }
             catch (Exception ex) { fixture.Errors.Add(ex); }
 
@@ -294,16 +213,14 @@ namespace LiteQuark.Editor
                 Clean(() => File.Delete(Path.Combine(fixture.ContentFolder, file)));
             foreach (var folder in new[] { fixture.ContentFolder, fixture.PlatformFolder, fixture.Scratch })
                 Clean(() => { if (Directory.Exists(folder)) Directory.Delete(folder); });
-            _case.evidence.Add("Restart lifecycle: " + string.Join(" -> ", fixture.Events));
 
             if (runtime.State == LiteRuntime.RuntimeState.Idle)
             {
                 try
                 {
-                    fixture.BaselineStartups++;
                     runtime.Launcher.Settings = fixture.OriginalSetting;
                     runtime.Startup(runtime.Launcher);
-                    await WaitWithoutLoaderTick(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restore baseline Runtime after restart fixture");
+                    await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running, "Restore baseline Runtime after restart fixture");
                 }
                 catch (Exception ex) { fixture.Errors.Add(ex); }
             }

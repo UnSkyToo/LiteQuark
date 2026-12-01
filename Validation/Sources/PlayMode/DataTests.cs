@@ -1,4 +1,7 @@
 using System;
+using System.Collections;
+using NUnit.Framework;
+using UnityEngine.TestTools;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,7 +12,8 @@ using UnityEngine;
 
 namespace LiteQuark.Editor
 {
-    internal sealed partial class AddonsValidationRunner : BundleValidation
+    [TestFixture, Category("services")]
+    internal sealed class DataTests : FrameworkFixture
     {
         private sealed class DataProviderProbe : IDataProvider
         {
@@ -68,7 +72,10 @@ namespace LiteQuark.Editor
             return data;
         }
 
-        private static async UniTask DataIO()
+        [UnityTest, Description("addons/data-io")]
+        public IEnumerator DataIO() => DataIOAsync().ToCoroutine();
+
+        private static async UniTask DataIOAsync()
         {
             var data = await Data();
             var provider = new DataProviderProbe { ReadGate = new UniTaskCompletionSource(), WriteGate = new UniTaskCompletionSource(),
@@ -95,7 +102,10 @@ namespace LiteQuark.Editor
             finally { provider.ReadGate.TrySetResult(); provider.WriteGate.TrySetResult(); await data.DisposeAsync(); }
         }
 
-        private static async UniTask DataSwitch()
+        [UnityTest, Description("addons/data-switch")]
+        public IEnumerator DataSwitch() => DataSwitchAsync().ToCoroutine();
+
+        private static async UniTask DataSwitchAsync()
         {
             var data = await Data();
             var original = new DataProviderProbe();
@@ -129,40 +139,36 @@ namespace LiteQuark.Editor
 
         [Serializable] private sealed class DataRecord { public string Value; public DataRecord() { } }
 
-        private static async UniTask DataPersistence()
+        [UnityTest, Description("addons/data-persistence")]
+        public IEnumerator DataPersistence() => DataPersistenceAsync().ToCoroutine();
+
+        private static async UniTask DataPersistenceAsync()
         {
-            var scratch = Path.Combine(Root, "Scratch", "data-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(scratch);
-            try
+            foreach (var mode in new[] { DataProviderMode.PlayerPrefs, DataProviderMode.JsonFile, DataProviderMode.BinaryFile })
+            foreach (var encrypted in new[] { false, true })
             {
-                foreach (var mode in new[] { DataProviderMode.PlayerPrefs, DataProviderMode.JsonFile, DataProviderMode.BinaryFile })
-                foreach (var encrypted in new[] { false, true })
+                var key = "validation-" + Guid.NewGuid().ToString("N");
+                var value = new DataRecord { Value = "持久化-" + key };
+                var data = await Data(mode, encrypted);
+                try
                 {
-                    var key = "validation-" + Guid.NewGuid().ToString("N");
-                    var value = new DataRecord { Value = "持久化-" + key };
-                    var data = await Data(mode, encrypted);
-                    try
-                    {
-                        if (mode != DataProviderMode.PlayerPrefs) Set(data.Provider, "_savePath", scratch);
-                        var write = data.SaveAsync(key, value);
-                        await data.DisposeAsync();
-                        Check(write.Status == UniTaskStatus.Succeeded, mode + " shutdown waited for save.");
-                        await write;
-                        data = await Data(mode, encrypted);
-                        if (mode != DataProviderMode.PlayerPrefs) Set(data.Provider, "_savePath", scratch);
-                        var read = data.LoadAsync<DataRecord>(key);
-                        await data.DisposeAsync();
-                        Check((await read)?.Value == value.Value, mode + " reopens saved value, encryption=" + encrypted);
-                    }
-                    finally
-                    {
-                        await data.DisposeAsync();
-                        if (mode == DataProviderMode.PlayerPrefs) { PlayerPrefs.DeleteKey(key); PlayerPrefs.Save(); }
-                        else File.Delete(Path.Combine(scratch, key + (mode == DataProviderMode.JsonFile ? ".json" : ".dat")));
-                    }
+                    var write = data.SaveAsync(key, value);
+                    await data.DisposeAsync();
+                    Check(write.Status == UniTaskStatus.Succeeded, mode + " shutdown waited for save.");
+                    await write;
+                    data = await Data(mode, encrypted);
+                    var read = data.LoadAsync<DataRecord>(key);
+                    await data.DisposeAsync();
+                    Check((await read)?.Value == value.Value, mode + " reopens saved value, encryption=" + encrypted);
+                }
+                finally
+                {
+                    await data.DisposeAsync();
+                    var cleanup = await Data(mode, encrypted);
+                    try { cleanup.Delete(key); }
+                    finally { await cleanup.DisposeAsync(); }
                 }
             }
-            finally { Directory.Delete(scratch); }
         }
     }
 }

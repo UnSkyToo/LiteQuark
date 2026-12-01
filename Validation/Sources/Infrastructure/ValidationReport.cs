@@ -20,12 +20,19 @@ namespace LiteQuark.Editor
         public string failure;
         public List<string> evidence = new();
         public List<string> errors = new();
+        public List<string> cleanupFailures = new();
 
         public void Check(bool condition, string message)
         {
             checks++;
             if (!condition) throw new InvalidOperationException(message);
             evidence.Add(message);
+        }
+
+        internal void CleanupFailed(string message)
+        {
+            cleanupFailures.Add(message);
+            Fail(message);
         }
 
         internal void Fail(string message)
@@ -101,6 +108,7 @@ namespace LiteQuark.Editor
 
         private string CheckResult(string suite, ValidationCase[] known, ValidationCase[] diagnostics)
         {
+            if (cases.Count == 0 && !string.IsNullOrEmpty(fatalError)) return fatalError;
             string[] expected;
             try
             {
@@ -131,10 +139,14 @@ namespace LiteQuark.Editor
                 return "Unexpected limitation or diagnostic outside loading.";
             }
 
-            var harnessCleanup = cases.Any(item => item.evidence.Any(text => text.StartsWith("Harness-only cleanup", StringComparison.Ordinal)));
+            var harnessCleanup = cases.Any(item => item.cleanupFailures.Count != 0);
+            var firstUnexpected = unexpectedErrors.FirstOrDefault(error => !string.IsNullOrEmpty(error));
             if (summary.Passed + summary.KnownLimitations + summary.DiagnosticsPassed != expected.Length || summary.Failed != 0 ||
-                !string.IsNullOrEmpty(fatalError) || unexpectedErrors.Any(error => !string.IsNullOrEmpty(error)) || harnessCleanup)
-                return $"Validation failed. Expected {expected.Length} cases; fatal error: {fatalError}; harness cleanup: {harnessCleanup}.";
+                !string.IsNullOrEmpty(fatalError) || firstUnexpected != null || harnessCleanup)
+            {
+                var reason = $"Validation failed. Expected {expected.Length} cases; fatal error: {fatalError}; harness cleanup: {harnessCleanup}.";
+                return firstUnexpected == null ? reason : reason + "\nUnexpected Unity error: " + firstUnexpected;
+            }
             return null;
         }
     }
@@ -185,26 +197,8 @@ namespace LiteQuark.Editor
 
     internal abstract class EditorValidation
     {
-        protected static ValidationReport Results { get; private set; } = new();
+        protected static readonly ValidationReport Results = new();
         protected static ValidationCase Active;
-
-        internal static bool RunSuite(string suite, Action runCases)
-        {
-            Results = new ValidationReport();
-            try
-            {
-                runCases();
-            }
-            catch (Exception ex)
-            {
-                Results.fatalError = ex.ToString();
-            }
-            finally
-            {
-                Active = null;
-            }
-            return Results.Complete(suite);
-        }
 
         protected static void Run(string id, Action scenario, params string[] expectedErrors)
         {

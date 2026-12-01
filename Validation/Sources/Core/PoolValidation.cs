@@ -3,6 +3,7 @@ using System.Linq;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -39,7 +40,7 @@ namespace LiteQuark.Editor
             try
             {
                 var warmup = pools.PreloadPoolAsync<ActiveGameObjectPool>(PrefabPath, 2, pools.GetPoolRoot());
-                await Wait(() => warmup.Status.IsCompleted(), "Active pool native warmup");
+                await DriveAssetsUntil(() => warmup.Status.IsCompleted(), "Active pool native warmup");
                 Check(await warmup, "Active pool preloads a real Bundle prefab and completes generated instances.");
                 var pool = pools.GetActiveGameObjectPool(PrefabPath);
                 var lease = await pool.Alloc();
@@ -64,7 +65,7 @@ namespace LiteQuark.Editor
                     "An instance destroyed during allocation produces no lease or remaining pool entry.");
                 var delivery = new UniTaskCompletionSource<GameObjectLease>();
                 invalidatingPool.Alloc(value => delivery.TrySetResult(value));
-                await Wait(() => delivery.Task.Status.IsCompleted(), "Destroyed instance callback");
+                await DriveAssetsUntil(() => delivery.Task.Status.IsCompleted(), "Destroyed instance callback");
                 Check(await delivery.Task == null && invalidatingPool.CountActive == 0 && invalidatingPool.CountInactive == 0,
                     "Callback allocation reports a destroyed instance as null and restores the borrow count.");
                 pools.RemovePool(invalidatingPool);
@@ -80,7 +81,7 @@ namespace LiteQuark.Editor
                     "Cancelling the old pool preserves its same-key replacement.");
                 pools.RemovePool(oldPool);
                 var ready = replacement.WaitReadyAsync();
-                await Wait(() => ready.Status.IsCompleted(), "Replacement template delivery");
+                await DriveAssetsUntil(() => ready.Status.IsCompleted(), "Replacement template delivery");
                 Check(await ready, "Only the replacement receives the template.");
                 var borrower = new GameObject("External pool owner");
                 try

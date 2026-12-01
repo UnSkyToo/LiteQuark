@@ -177,7 +177,7 @@ namespace LiteQuark.Editor
                 var outside = env.Asset<TextAsset>(Outside);
                 Check(AssetDatabase.LoadAssetAtPath<Texture2D>(UpmTexturePath) != null, "UPM texture exists outside the resource index.");
                 var upm = env.Asset<Texture2D>(UpmTexturePath);
-                await Wait(() => first.IsDone && other.IsDone && alias.IsDone && packages.IsDone && outside.IsDone && upm.IsDone, "Public asset addresses");
+                await DriveAssetsUntil(() => first.IsDone && other.IsDone && alias.IsDone && packages.IsDone && outside.IsDone && upm.IsDone, "Public asset addresses");
                 Check(first.Result.text == "text-A" && other.Result.text == "text-B" && alias.Result == first.Result,
                     "Same filenames use their full paths and aliases share an asset.");
                 Check(packages.Result.text == "ordinary-packages-folder" && upm.Result == null && !env.Assets.HasAsset(UpmTexturePath),
@@ -186,7 +186,7 @@ namespace LiteQuark.Editor
                 foreach (var relative in SpecialTexts)
                 {
                     var item = env.Asset<TextAsset>(ProjectPath(relative));
-                    await Wait(() => item.IsDone, "Full manifest path");
+                    await DriveAssetsUntil(() => item.IsDone, "Full manifest path");
                     Check(item.Result.text == "full-path:" + relative, "Exact full key resolves " + relative);
                 }
                 await Cleanup();
@@ -198,7 +198,7 @@ namespace LiteQuark.Editor
             try
             {
                 new GameObject("AssetPathValidationLauncher").AddComponent<LiteLauncher>();
-                await Wait(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Running, "Runtime startup");
+                await ValidationWait.Until(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Running, "Runtime startup");
                 await Run("loading/address", Address);
                 await Run("loading/scene-paths", async () =>
                 {
@@ -277,20 +277,9 @@ namespace LiteQuark.Editor
             Check(false, evidence);
         }
         private static void Save() => Report.Save("loading");
-        private static async UniTask Frame()
-        {
-            await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
-            Context?.Provider.Tick(0);
-        }
-        private static async UniTask Wait(Func<bool> condition, string label)
-        {
-            var deadline = Time.realtimeSinceStartup + 20;
-            while (!condition())
-            {
-                if (Time.realtimeSinceStartup > deadline) throw new TimeoutException(label);
-                await Frame();
-            }
-        }
+        private static UniTask DriveAssetsUntil(Func<bool> ready, string operation)
+            => ValidationWait.DriveUntil(ready, operation, () => Context.Provider.Tick(0), 20f);
+
         private static T Get<T>(object target, string field) => (T)target.GetType().GetField(field, Private).GetValue(target);
         private static void Set(object target, string field, object value) => target.GetType().GetField(field, Private).SetValue(target, value);
         private static VersionPackInfo ReadPack()
@@ -355,7 +344,7 @@ namespace LiteQuark.Editor
             versionServer.ReleaseBody();
             var origin = new Uri(versionServer.Url).GetLeftPart(UriPartial.Authority);
             var versionTask = new RemoteBundleProvider(origin + "/content?token=a%2Bb#part").LoadVersionPack("version file.txt");
-            await Wait(() => versionTask.IsDone && versionServer.Work.IsCompleted, "Loopback version response");
+            await ValidationWait.Until(() => versionTask.IsDone && versionServer.Work.IsCompleted, "Loopback version response");
             var target = versionServer.RequestLine.Split(' ')[1];
             const string expectedTarget = "/content/version%20file.txt?token=a%2Bb&t=";
             Check(versionTask.Result is VersionPackInfo received && received.IsValid &&
@@ -380,7 +369,7 @@ namespace LiteQuark.Editor
             using var invalid = new BundleHttpServer(LiteConst.SecurityMode ? SecurityUtils.EncryptBytes(invalidBytes, LiteConst.SecurityKey) : invalidBytes);
             invalid.ReleaseBody();
             var failed = new RemoteBundleProvider(new Uri(invalid.Url).GetLeftPart(UriPartial.Authority)).LoadVersionPack("invalid.txt");
-            await Wait(() => failed.IsDone, "Invalid version response");
+            await ValidationWait.Until(() => failed.IsDone, "Invalid version response");
             Check(failed.State == TaskState.Failed && failed.Error != null, "Invalid version content fails the returned task.");
         }
 
@@ -399,12 +388,12 @@ namespace LiteQuark.Editor
             {
                 launcher.Settings = setting;
                 runtime.Startup(launcher);
-                await Wait(() => server.BodyStarted, "In-flight startup manifest");
+                await ValidationWait.Until(() => server.BodyStarted, "In-flight startup manifest");
                 Check(runtime.State == LiteRuntime.RuntimeState.Starting && LiteRuntime.Asset == null && !server.Work.IsCompleted,
                     "AssetSystem initialization waits for the held HTTP manifest.");
 
                 runtime.OnApplicationQuit();
-                await Wait(() => runtime.State == LiteRuntime.RuntimeState.Idle && server.ClientClosed, "Cancelled startup HTTP request");
+                await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Idle && server.ClientClosed, "Cancelled startup HTTP request");
                 Check(runtime.State == LiteRuntime.RuntimeState.Idle && LiteRuntime.Asset == null && !server.Work.IsCompleted,
                     "Shutdown aborts the socket and rolls back before the server releases the manifest.");
             }
@@ -417,7 +406,7 @@ namespace LiteQuark.Editor
                 }
                 launcher.Settings = previous;
                 runtime.Startup(launcher);
-                await Wait(() => runtime.State == LiteRuntime.RuntimeState.Running, "Runtime startup after cancellation");
+                await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running, "Runtime startup after cancellation");
             }
         }
 
@@ -473,7 +462,7 @@ namespace LiteQuark.Editor
         private static async UniTask AssertBuiltInLocation(BuiltInBundleProvider locator, string versionPath, string bundlePath, string marker, bool persistent)
         {
             var versionTask = locator.LoadVersionPack(versionPath);
-            await Wait(() => versionTask.IsDone, "BuiltIn version load");
+            await ValidationWait.Until(() => versionTask.IsDone, "BuiltIn version load");
             await versionTask.WaitForCompletionAsync();
             var loadedPack = versionTask.Result as VersionPackInfo;
             Check(versionTask.State == TaskState.Succeeded && loadedPack != null && loadedPack.Version == marker, "Public version load selects " + marker + ", forceStreaming=" + locator.EditorForceStreamingAssets);
@@ -482,7 +471,7 @@ namespace LiteQuark.Editor
             AssetBundle loadedBundle = null;
             try
             {
-                await Wait(() => bundleTask.IsDone, "BuiltIn Bundle load");
+                await ValidationWait.Until(() => bundleTask.IsDone, "BuiltIn Bundle load");
                 loadedBundle = Get<AssetBundle>(bundleTask.GetBundle(), "_bundle");
                 Check(loadedBundle != null && bundleTask.Error == null, "Public Bundle load completes from the same location policy.");
                 Check(loadedBundle.GetAllAssetNames().Contains(AssetPath.Resolve(TextA)) == persistent, "Different Bundle contents confirm the chosen location is " + marker);
@@ -560,8 +549,7 @@ namespace LiteQuark.Editor
             {
                 foreach (var scene in FixtureScenes())
                 {
-                    Active.passed = false;
-                    Active.evidence.Add("Harness-only cleanup: " + scene.path);
+                    Active.CleanupFailed("Fixture had to unload scene " + scene.path);
                     await SceneManager.UnloadSceneAsync(scene).ToUniTask();
                 }
                 Context = null;
@@ -591,7 +579,7 @@ namespace LiteQuark.Editor
             var env = await New(editor);
             var otherPath = distinctName ? SceneC : SceneB;
             var a = env.Scene(SceneA); var b = env.Scene(ProjectPath(otherPath).ToUpperInvariant());
-            await Wait(() => a.IsDone && b.IsDone, "Different same-name scenes");
+            await DriveAssetsUntil(() => a.IsDone && b.IsDone, "Different same-name scenes");
             if (!editor && !distinctName && a.Result.HasValue != b.Result.HasValue &&
                 Active.errors.Any(IsNativeSceneCollisionLog) && Active.errors.All(IsSceneCollisionLog))
             {
@@ -608,7 +596,7 @@ namespace LiteQuark.Editor
             Check(AssetPath.ResolveScene(sa.path) == AssetPath.ResolveScene(SceneA) && AssetPath.ResolveScene(sb.path) == AssetPath.ResolveScene(otherPath), "Each completion belongs to the exact requested full path.");
             Check(sa.GetRootGameObjects().Any(o => o.name == "marker-A") && sb.GetRootGameObjects().Any(o => o.name == (distinctName ? "marker-C" : "marker-B")), "Scene contents confirm correct selection.");
             a.Dispose();
-            await Wait(() => !sa.IsValid() || !sa.isLoaded, "Independent scene unload");
+            await ValidationWait.Until(() => !sa.IsValid() || !sa.isLoaded, "Independent scene unload");
             Check(b.Result.HasValue && b.Result.Value.isLoaded, "Releasing one path leaves the other scene loaded.");
         }
 
@@ -776,7 +764,7 @@ namespace LiteQuark.Editor
                         if (useAsync)
                         {
                             var request = bundle.LoadAssetAsync<TextAsset>(inputs[i]);
-                            await Wait(() => request.isDone, "Native asynchronous probe lookup");
+                            await ValidationWait.Until(() => request.isDone, "Native asynchronous probe lookup");
                             asset = request.asset as TextAsset;
                         }
                         else

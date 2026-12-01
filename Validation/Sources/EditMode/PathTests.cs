@@ -1,4 +1,5 @@
 using System;
+using NUnit.Framework;
 using System.IO;
 using System.Linq;
 using LiteQuark.Runtime;
@@ -6,40 +7,43 @@ using UnityEngine;
 
 namespace LiteQuark.Editor
 {
-    internal sealed class PathValidationRunner : EditorValidation
+    [TestFixture, Category("paths")]
+    internal sealed class PathTests : FrameworkFixture
     {
         private static string Scratch;
         private static string Root => Directory.GetParent(Application.dataPath).Parent.FullName;
-        internal static void RunCases()
+        [SetUp]
+        public void CreateScratch()
         {
             Scratch = Path.Combine(Root, "Scratch", "PathUtils-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Scratch);
-            try
-            {
-                Run("paths/host-path", () =>
-                {
-                    Normalize();
-                    Parents();
-                    Relative();
-                    AssetRelative();
-                    WorkspacePath();
-                    FileComposition();
-                });
-                Run("paths/uri", () =>
-                {
-                    UriComposition();
-                    LocalUriForms();
-                    StreamingLocation();
-                });
-                Run("paths/copy-tree", CopyTree);
-                Run("paths/rename", Rename);
-            }
-            finally
-            {
-                var prefix = Path.GetFullPath(Path.Combine(Root, "Scratch")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (Path.GetFullPath(Scratch).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(Scratch).StartsWith("PathUtils-", StringComparison.Ordinal))
-                    Directory.Delete(Scratch, true);
-            }
+        }
+
+        [Test, Description("paths/host-path")]
+        public void HostPath()
+        {
+            Normalize();
+            Parents();
+            Relative();
+            AssetRelative();
+            WorkspacePath();
+            FileComposition();
+        }
+
+        [Test, Description("paths/uri")]
+        public void Uri()
+        {
+            UriComposition();
+            LocalUriForms();
+            StreamingLocation();
+        }
+
+        [TearDown]
+        public void RemoveScratch()
+        {
+            var prefix = Path.GetFullPath(Path.Combine(Root, "Scratch")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (Path.GetFullPath(Scratch).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(Scratch).StartsWith("PathUtils-", StringComparison.Ordinal))
+                Directory.Delete(Scratch, true);
         }
 
         private static string At(string relative) => Path.Combine(Scratch, relative);
@@ -178,7 +182,8 @@ namespace LiteQuark.Editor
             Check(AssetPath.ToRootRelativePath(null) == string.Empty, "Null editor field becomes an empty authoring value.");
         }
 
-        private static void CopyTree()
+        [Test, Description("paths/copy-tree")]
+        public void CopyTree()
         {
             var source = At("tree/src");
             var target = At("tree/dst");
@@ -207,7 +212,8 @@ namespace LiteQuark.Editor
                 Directory.Exists(At("tree/dst/old-empty")), "Filtering and empty branches preserve unrelated destination content.");
         }
 
-        private static void Rename()
+        [Test, Description("paths/rename")]
+        public void Rename()
         {
             Write("rename/source.txt", "renamed");
             Check(PathUtils.RenameFile(At("rename/source.txt"), At("rename/dest.v2/item.txt")), "Rename succeeds with a new dotted parent.");

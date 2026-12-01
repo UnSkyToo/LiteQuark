@@ -10,36 +10,31 @@ namespace LiteQuark.Editor
 {
     internal sealed partial class AssetLifecycleValidationRunner : BundleValidation
     {
-        public static void Begin() => BeginSuite("lifecycle");
-
-        [UnityEditor.InitializeOnLoadMethod]
-        private static void RegisterPlayMode() => Resume("lifecycle", RunScenarios);
-
-        private static async UniTask RunScenarios()
+        internal static async UniTask RunScenarios()
         {
-            await Run("lifecycle/shared-retention", SharedRetention);
-            await Run("lifecycle/preload", PreloadErrorProtocol, "Load asset failed");
-            await Run("lifecycle/progress", HandleProgress);
-            await Run("lifecycle/retry", SharedCancellationFailureRetry, "Load bundle failed");
-            await Run("lifecycle/dependency-life", DependencyRetention);
-            await Run("lifecycle/dependency-failure", DependencyFailure, "Load bundle failed");
-            await Run("lifecycle/queued-cancel", QueuedCancel);
-            await Run("lifecycle/submitted-asset", SubmittedAsset);
-            await Run("lifecycle/undelivered-bundle", ShutdownBeforeBundleDelivery);
-            await Run("lifecycle/close-with-dependency", ShutdownWithPendingDependency, "Bundle load failed");
-            await Run("lifecycle/remote-cleanup", RemoteCleanup);
-            await Run("lifecycle/scene-path-ownership", ScenePathOwnership);
-            await Run("lifecycle/submitted-scene", SubmittedScene);
-            await Run("lifecycle/scene-restart", RestartWithScene);
-            await Run("lifecycle/scene-retry", SceneFailureRetry, "Load bundle failed : scene.ab");
-            await Run("lifecycle/priority", PrioritySharedDependencies);
-            await Run("lifecycle/quotas", async () =>
+            await BundleSuiteRunner.Run("lifecycle/shared-retention", SharedRetention);
+            await BundleSuiteRunner.Run("lifecycle/preload", PreloadErrorProtocol, "Load asset failed");
+            await BundleSuiteRunner.Run("lifecycle/progress", HandleProgress);
+            await BundleSuiteRunner.Run("lifecycle/retry", SharedCancellationFailureRetry, "Load bundle failed");
+            await BundleSuiteRunner.Run("lifecycle/dependency-life", DependencyRetention);
+            await BundleSuiteRunner.Run("lifecycle/dependency-failure", DependencyFailure, "Load bundle failed");
+            await BundleSuiteRunner.Run("lifecycle/queued-cancel", QueuedCancel);
+            await BundleSuiteRunner.Run("lifecycle/submitted-asset", SubmittedAsset);
+            await BundleSuiteRunner.Run("lifecycle/undelivered-bundle", ShutdownBeforeBundleDelivery);
+            await BundleSuiteRunner.Run("lifecycle/close-with-dependency", ShutdownWithPendingDependency, "Bundle load failed");
+            await BundleSuiteRunner.Run("lifecycle/remote-cleanup", RemoteCleanup);
+            await BundleSuiteRunner.Run("lifecycle/scene-path-ownership", ScenePathOwnership);
+            await BundleSuiteRunner.Run("lifecycle/submitted-scene", SubmittedScene);
+            await BundleSuiteRunner.Run("lifecycle/scene-restart", RestartWithScene);
+            await BundleSuiteRunner.Run("lifecycle/scene-retry", SceneFailureRetry, "Load bundle failed : scene.ab");
+            await BundleSuiteRunner.Run("lifecycle/priority", PrioritySharedDependencies);
+            await BundleSuiteRunner.Run("lifecycle/quotas", async () =>
             {
                 await AssetGroupLoaderBudgets(1);
                 await Cleanup();
                 await AssetGroupLoaderBudgets(3);
             });
-            await Run("lifecycle/prefab-handle", InstantiateFailureProtocol);
+            await BundleSuiteRunner.Run("lifecycle/prefab-handle", InstantiateFailureProtocol);
         }
     }
 }

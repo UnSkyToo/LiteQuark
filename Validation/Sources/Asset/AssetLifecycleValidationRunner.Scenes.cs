@@ -5,6 +5,7 @@ using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -46,29 +47,29 @@ namespace LiteQuark.Editor
             var startup = SceneManager.GetActiveScene();
             Check(original.HasAsset(startup.path), "The fixture manifest contains the active startup scene.");
             using var duplicateStartup = original.LoadSceneHandle(startup.path.ToUpperInvariant());
-            await Wait(() => duplicateStartup.IsDone, "Duplicate startup scene request");
+            await ValidationWait.Until(() => duplicateStartup.IsDone, "Duplicate startup scene request");
             Check(duplicateStartup.State == AssetHandleState.Failed, "The startup scene cannot become a managed gameplay scene.");
 
             using var handle = original.LoadSceneHandle(EditorScenePath);
-            await Wait(() => handle.IsDone, "Additive gameplay scene");
+            await ValidationWait.Until(() => handle.IsDone, "Additive gameplay scene");
             var scene = handle.Result.Value;
             runtime.Restart();
-            await Wait(() => runtime.State == LiteRuntime.RuntimeState.Running &&
+            await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running &&
                 !ReferenceEquals(original, LiteRuntime.Asset), "Restart while gameplay is loaded");
             Check(launcher == runtime.Launcher && startup.isLoaded && scene.isLoaded,
                 "Restart reuses the Launcher and leaves the delivered scene to its owner.");
 
             using var duplicate = LiteRuntime.Asset.LoadSceneHandle(EditorScenePath);
-            await Wait(() => duplicate.IsDone, "Cross-generation duplicate scene");
+            await ValidationWait.Until(() => duplicate.IsDone, "Cross-generation duplicate scene");
             Check(duplicate.State == AssetHandleState.Failed, "The previous scene must exit before the same path can load again.");
             handle.Dispose();
-            await Wait(() => !SceneManager.GetSceneByPath(EditorScenePath).IsValid(), "Old Handle finishes unloading its scene");
+            await ValidationWait.Until(() => !SceneManager.GetSceneByPath(EditorScenePath).IsValid(), "Old Handle finishes unloading its scene");
             using var next = LiteRuntime.Asset.LoadSceneHandle(EditorScenePath);
-            await Wait(() => next.IsDone, "Scene reload after its owner releases it");
+            await ValidationWait.Until(() => next.IsDone, "Scene reload after its owner releases it");
             Check(next.Result.HasValue, "Released scene path reloads: " + next.Error?.Message);
             var reloaded = next.Result.Value;
             next.Dispose();
-            await Wait(() => !reloaded.isLoaded, "Owner unloads the replacement scene");
+            await ValidationWait.Until(() => !reloaded.isLoaded, "Owner unloads the replacement scene");
         }
 
         private static async UniTask SceneFailureRetry()
@@ -93,7 +94,7 @@ namespace LiteQuark.Editor
                 "The failure continuation can immediately reserve the same path again.");
             h.Provider.Tick(0);
             h.Finish("scene.ab", true);
-            await Wait(() => valid.IsDone, "Same path after Bundle failure");
+            await DriveAssetsUntil(() => valid.IsDone, "Same path after Bundle failure");
             Check(valid.Result.HasValue && valid.Result.Value.path.Equals(ScenePath, StringComparison.OrdinalIgnoreCase) &&
                 valid.Result.Value.GetRootGameObjects().Any(go => go.name == "SessionValidationSceneMarker"),
                 "Retry loads the expected native scene.");
@@ -101,7 +102,7 @@ namespace LiteQuark.Editor
             valid.Dispose();
             using var unloading = h.Assets.LoadSceneHandle(ScenePath);
             Check(unloading.State == AssetHandleState.Failed, "The path stays occupied while the Handle is unloading its scene.");
-            await Wait(() => !scene.isLoaded && h.Refs("scene.ab") == 0, "Retried scene exits and releases its Bundle lease");
+            await DriveAssetsUntil(() => !scene.isLoaded && h.Refs("scene.ab") == 0, "Retried scene exits and releases its Bundle lease");
             using var missingInBundle = h.Assets.LoadSceneHandle("Assets/__session_validation/nonexistent_scene.unity");
             Check(missingInBundle.State == AssetHandleState.Failed && missingInBundle.Result == null && h.Refs("scene.ab") == 0,
                 "A missing scene path fails the request and releases its Bundle lease.");
@@ -159,7 +160,7 @@ namespace LiteQuark.Editor
             }
             CheckDuplicate("waiting for the Bundle");
             Check(SceneVisitors().Length == 0, "The debugger skips the scene while its Bundle is queued.");
-            await Wait(() => first.IsDone, "First scene load");
+            await DriveAssetsUntil(() => first.IsDone, "First scene load");
             var original = first.Result.Value;
             var scenes = SceneVisitors();
             Check(scenes.Length == 1 && scenes[0].SceneName == ScenePath, "The debugger lists the managed path under its Bundle.");
@@ -167,7 +168,7 @@ namespace LiteQuark.Editor
             await SceneManager.UnloadSceneAsync(original).ToUniTask();
             Check(SceneVisitors().Length == 0, "The debugger hides the scene after native unload.");
             var replacement = h.Scene();
-            await Wait(() => replacement.IsDone, "Reload after external scene unload");
+            await DriveAssetsUntil(() => replacement.IsDone, "Reload after external scene unload");
             var current = replacement.Result.Value;
             Check(!first.Result.HasValue, "The old Handle remains empty after the same path loads again.");
             first.Dispose();

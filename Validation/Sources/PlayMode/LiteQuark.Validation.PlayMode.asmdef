@@ -1,0 +1,13 @@
+{
+    "name": "LiteQuark.Validation.PlayMode",
+    "references": [
+        "LiteQuark.Runtime",
+        "LiteQuark.Runtime.Addons",
+        "LiteQuark.Validation.Shared",
+        "UniTask"
+    ],
+    "autoReferenced": false,
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

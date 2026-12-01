@@ -10,7 +10,7 @@ namespace LiteQuark.Editor
 {
     internal static class ValidationEnvironment
     {
-        private static string Root => Directory.GetParent(Application.dataPath).Parent.FullName;
+        internal static string Root => Directory.GetParent(Application.dataPath).Parent.FullName;
 
         internal static BuildTarget BundleTarget => Application.platform == RuntimePlatform.OSXEditor
             ? BuildTarget.StandaloneOSX : BuildTarget.StandaloneWindows64;
@@ -23,6 +23,23 @@ namespace LiteQuark.Editor
                 .Timeout(TimeSpan.FromSeconds(10));
         }
 
+        public static void Prepare()
+        {
+            // PlayerPrefs and persistentDataPath must not resolve to the normal project's application.
+            PlayerSettings.companyName = "LiteQuark Validation";
+            PlayerSettings.productName = "Isolated Validation";
+            AssetDatabase.SaveAssets();
+            BundleFixtures.PrepareFixtures();
+        }
+
+        internal static string[] SelectedSuites()
+        {
+            var args = Environment.GetCommandLineArgs();
+            var index = Array.IndexOf(args, "-validationSuites");
+            if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("Missing -validationSuites");
+            return args[index + 1].Split(',');
+        }
+
         internal static string Reports(string suite)
         {
             var path = Path.Combine(Root, "Reports", suite);
@@ -30,11 +47,10 @@ namespace LiteQuark.Editor
             return path;
         }
 
-        internal static string[] ExpectedScenarios(string suite)
-        {
-            var catalog = JsonUtility.FromJson<ScenarioCatalog>(File.ReadAllText(Path.Combine(Root, "Scenarios.json")));
-            return catalog.suites.Single(entry => entry.name == suite).scenarios ?? Array.Empty<string>();
-        }
+        internal static Suite[] ReadSuites() =>
+            JsonUtility.FromJson<ScenarioCatalog>(File.ReadAllText(Path.Combine(Root, "Scenarios.json"))).suites;
+
+        internal static string[] ExpectedScenarios(string suite) => ReadSuites().Single(entry => entry.name == suite).scenarios;
 
         [Serializable]
         private sealed class ScenarioCatalog
@@ -43,9 +59,10 @@ namespace LiteQuark.Editor
         }
 
         [Serializable]
-        private sealed class Suite
+        internal sealed class Suite
         {
             public string name = string.Empty;
+            public string runner = string.Empty;
             public string[] scenarios = Array.Empty<string>();
         }
     }

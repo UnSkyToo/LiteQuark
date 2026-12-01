@@ -4,6 +4,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -27,7 +28,7 @@ namespace LiteQuark.Editor
         private static UniTask<ProbeUI> Open(UISystem ui, CancellationToken token = default, UIDepthMode depthMode = UIDepthMode.Normal)
             => ui.OpenUI<ProbeUI>(new UIConfig(PrefabPath, depthMode, false, false), token);
 
-        private static async UniTask UIOpen()
+        private static async UniTask UIWindowLifetime()
         {
             using var content = new AssetScope();
             var camera = new GameObject("Validation UI camera", typeof(Camera));
@@ -44,7 +45,7 @@ namespace LiteQuark.Editor
                 var cancelled = false;
                 try { await first; } catch (OperationCanceledException ex) { cancelled = ex.CancellationToken == owner.Token; }
                 Check(cancelled && opens == 0, "Disposed caller receives cancellation before prefab delivery.");
-                await Wait(() => second.Status.IsCompleted(), "Shared UI handoff");
+                await DriveAssetsUntil(() => second.Status.IsCompleted(), "Shared UI handoff");
                 var window = await second;
                 Check(window.Go != null && opens == 1, "Independent open on the same prefab survives.");
                 using var handoff = new CancellationTokenSource();
@@ -57,10 +58,31 @@ namespace LiteQuark.Editor
                 var delivered = await Open(ui, handoff.Token);
                 Check(handoff.IsCancellationRequested && delivered.Go != null && delivered.State == UIState.Opened && closes == 0,
                     "A normally returned OnOpen delivers its window even when the callback cancels the token.");
-                ui.CloseUI(delivered);
+                int updates = 0, events = 0;
+                var lateUpdates = 0;
+                delivered.LateUpdating = () => lateUpdates++;
+                ui.LateTick(0);
+                Check(lateUpdates == 1 && ReferenceEquals(ui.FindUI<ProbeUI>(), window),
+                    "An opened window can project and be found before its first Update.");
+                delivered.Listen(() => events++);
+                LiteRuntime.Event.Send(new CloseEvent());
+                Check(events == 1, "Second UI owns a live event listener.");
+                window.Updating = () => ui.CloseUI(delivered);
+                delivered.Updating = () => updates++;
+                delivered.Closing = () => { closes++; ui.CloseUI(delivered); };
                 ui.Tick(0);
-                Check(closes == 1 && delivered.Go == null && window.Go != null,
-                    "Closing the delivered window runs its business cleanup once and releases its instance.");
+                Check(updates == 0 && closes == 1 && delivered.Go != null, "Closed sibling skips the current update but retains its instance until the next tick.");
+                ui.LateTick(0);
+                Check(lateUpdates == 1 && delivered.Go != null,
+                    "A window closed during Update skips LateTick and its close queue still waits for Update.");
+                ui.Tick(0);
+                LiteRuntime.Event.Send(new CloseEvent());
+                Check(delivered.Go == null && closes == 1 && events == 1, "Close queue releases the instance and its tagged listener exactly once.");
+                var root = ui.CanvasRoot;
+                window.Closing = () => throw new InvalidOperationException("Validation OnClose");
+                await ui.DisposeAsync();
+                await DriveAssetsUntil(() => root == null, "Actual Canvas destruction");
+                Check(window.Go == null && ui.CanvasRoot == null, "Business close failure still releases the Canvas and the remaining UI.");
             }
             finally
             {
@@ -134,49 +156,6 @@ namespace LiteQuark.Editor
             try { await opening; }
             catch (OperationCanceledException ex) { return ex.CancellationToken == token; }
             return false;
-        }
-
-        private static async UniTask UIClose()
-        {
-            using var content = new AssetScope();
-            var camera = new GameObject("Validation UI camera", typeof(Camera));
-            var ui = new UISystem { Setting = new UISystemSetting { UICamera = camera.GetComponent<Camera>() } };
-            try
-            {
-                await ui.Initialize();
-                var opening = Open(ui);
-                await Wait(() => opening.Status.IsCompleted(), "First UI");
-                var first = await opening;
-                opening = Open(ui);
-                await Wait(() => opening.Status.IsCompleted(), "Second UI");
-                var second = await opening;
-                int updates = 0, closes = 0, events = 0;
-                var lateUpdates = 0;
-                second.LateUpdating = () => lateUpdates++;
-                ui.LateTick(0);
-                Check(lateUpdates == 1 && ReferenceEquals(ui.FindUI<ProbeUI>(), first),
-                    "An opened window can project and be found before its first Update.");
-                second.Listen(() => events++);
-                LiteRuntime.Event.Send(new CloseEvent());
-                Check(events == 1, "Second UI owns a live event listener.");
-                first.Updating = () => ui.CloseUI(second);
-                second.Updating = () => updates++;
-                second.Closing = () => { closes++; ui.CloseUI(second); };
-                ui.Tick(0);
-                Check(updates == 0 && closes == 1 && second.Go != null, "Closed sibling skips the current update but retains its instance until the next tick.");
-                ui.LateTick(0);
-                Check(lateUpdates == 1 && second.Go != null,
-                    "A window closed during Update skips LateTick and its close queue still waits for Update.");
-                ui.Tick(0);
-                LiteRuntime.Event.Send(new CloseEvent());
-                Check(second.Go == null && closes == 1 && events == 1, "Close queue releases the instance and its tagged listener exactly once.");
-                var root = ui.CanvasRoot;
-                first.Closing = () => throw new InvalidOperationException("Validation OnClose");
-                await ui.DisposeAsync();
-                await Wait(() => root == null, "Actual Canvas destruction");
-                Check(first.Go == null && ui.CanvasRoot == null, "Business close failure still releases the Canvas and the remaining UI.");
-            }
-            finally { await ui.DisposeAsync(); UnityEngine.Object.Destroy(camera); }
         }
 
         private static async UniTask UISort()

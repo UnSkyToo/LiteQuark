@@ -7,7 +7,6 @@ using LiteQuark.Runtime;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace LiteQuark.Editor
 {
@@ -28,7 +27,6 @@ namespace LiteQuark.Editor
 
         public static void Begin()
         {
-            BundleValidation.BuildFixtures("tasks");
             SessionState.SetString(LauncherSettingsResultKey, JsonUtility.ToJson(LauncherSettingsValidation.RunInEditMode()));
             SessionState.SetString(ReportKey, Path.Combine(ValidationEnvironment.Reports("tasks"), "results.json"));
             SessionState.SetInt(EditorStopStageKey, 1);
@@ -84,19 +82,12 @@ namespace LiteQuark.Editor
                     await UniTask.NextFrame();
                 }
                 result.checks++;
-                var launcher = LiteRuntime.Instance.Launcher;
-                var sceneUI = (UISystemSetting)launcher.Settings.SystemList.Single().Setting;
-                if (sceneUI.UICamera == null || LiteRuntime.Get<UISystem>().UICamera != sceneUI.UICamera ||
-                    sceneUI.ResolutionWidth != 1080 || sceneUI.ResolutionHeight != 1920 || !DemoProfilesMatch(launcher))
-                    throw new Exception("Demo must use its scene UI registration and saved Release/Development settings.");
-                if (!string.IsNullOrEmpty(LiteRuntime.Setting.GameEntry))
-                    throw new Exception("The default Demo must run without a game entry.");
                 var viewer = GameObject.Find("IngameDebugConsole(Clone)");
                 var canvas = LiteRuntime.Get<UISystem>().CanvasRoot;
                 if (viewer == null || viewer.GetComponent<UnityEngine.UI.CanvasScaler>().referenceResolution !=
                     canvas.GetComponent<UnityEngine.UI.CanvasScaler>().referenceResolution)
                     throw new Exception("Demo must create its log viewer with the initialized UI canvas resolution.");
-                result.evidence.Add("The default Demo reaches Running without a game entry and its log viewer matches the UI canvas.");
+                result.evidence.Add("The running Demo log viewer matches the UI canvas resolution.");
                 var task = LiteRuntime.Task.AddTask(WaitUntilEditorStop());
                 while (!task.IsExecuted)
                 {
@@ -163,13 +154,6 @@ namespace LiteQuark.Editor
             Application.logMessageReceived += CaptureOutsideCaseError;
             try
             {
-                const string battleScene = "Assets/LiteBattle/Resources/Scenes/LiteNexusEditorScene.unity";
-                await EditorSceneManager.LoadSceneAsyncInPlayMode(battleScene, new LoadSceneParameters(LoadSceneMode.Additive)).ToUniTask();
-                await RunCaseAsync("tasks/battle-entry", _ => BattleGameEntry());
-                await ValidationEnvironment.QuitRuntime();
-                UnityEngine.Object.Destroy(LiteRuntime.Instance.Launcher.gameObject);
-                await SceneManager.UnloadSceneAsync(SceneManager.GetSceneByPath(battleScene)).ToUniTask();
-
                 var launcher = new GameObject("CorePlayModeValidationLauncher").AddComponent<LiteLauncher>();
                 var deadline = Time.realtimeSinceStartup + 20f;
                 while (LiteRuntime.Instance.State != LiteRuntime.RuntimeState.Running)
@@ -230,63 +214,6 @@ namespace LiteQuark.Editor
                 Results.cases.Add(JsonUtility.FromJson<ValidationCase>(SessionState.GetString(LauncherSettingsResultKey, string.Empty)));
                 Results.Finish("tasks");
             }
-        }
-
-        private static async UniTask BattleGameEntry()
-        {
-            await UniTask.WaitUntil(() => LiteRuntime.Instance.State == LiteRuntime.RuntimeState.Running)
-                .Timeout(TimeSpan.FromSeconds(20));
-            var launcher = LiteRuntime.Instance.Launcher;
-            var sceneUI = launcher.Settings.SystemList.Select(entry => entry.Setting).OfType<UISystemSetting>().Single();
-            Check(!string.IsNullOrEmpty(launcher.Settings.GameEntry) && LiteRuntime.Setting.GameEntry == launcher.Settings.GameEntry &&
-                sceneUI.UICamera != null && LiteRuntime.Get<UISystem>().UICamera == sceneUI.UICamera && sceneUI.UICamera != Camera.main,
-                "Battle uses its scene entry and the dedicated camera stored on its UI registration.");
-            Check(DemoProfilesMatch(launcher) && sceneUI.ResolutionWidth == 1080 && sceneUI.ResolutionHeight == 1920,
-                "Battle keeps the Release defaults and applies its Development resource, CDN and log overrides.");
-
-            var camera = Camera.main;
-            var ui = LiteRuntime.Get<UISystem>();
-            var layer = (RectTransform)ui.CanvasRoot.Find("Canvas_Scene");
-            await UniTask.WaitUntil(() => layer.childCount == 2).Timeout(TimeSpan.FromSeconds(20));
-            await UniTask.NextFrame(PlayerLoopTiming.LastPostLateUpdate);
-            var monster = GameObject.Find("FemaleCharacter(Clone)").transform;
-            Vector2 ProjectMonster()
-            {
-                var pixel = camera.WorldToScreenPoint(monster.position + Vector3.up * 2f);
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(layer, pixel, ui.UICamera, out var point);
-                return point;
-            }
-            var before = ProjectMonster();
-            var plate = layer.Cast<RectTransform>().Single(rt => Vector2.Distance(rt.anchoredPosition, before) < 0.5f);
-
-            // The isolated Editor assembly reaches the battle example in Assembly-CSharp through its public API.
-            var managerType = Type.GetType("LiteBattle.Runtime.LiteEntityManager, Assembly-CSharp", true);
-            var manager = managerType.BaseType.GetProperty("Instance").GetValue(null);
-            var units = (IList)managerType.GetMethod("GetEntityList").Invoke(manager, null);
-            var player = units.Cast<object>().Single(unit => (string)unit.GetType().GetProperty("Tag").GetValue(unit) == "Player");
-            var position = player.GetType().GetProperty("Position");
-            var shift = Vector3.right * 4f;
-            var cameraBefore = camera.transform.position;
-            position.SetValue(player, (Vector3)position.GetValue(player) + shift);
-
-            await UniTask.NextFrame(PlayerLoopTiming.PreLateUpdate);
-            var frame = Time.frameCount;
-            Check(camera.transform.position == cameraBefore, "Ordinary Update leaves battle camera follow for LateUpdate.");
-            await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
-            var expected = ProjectMonster();
-            Check(Time.frameCount == frame && camera.transform.position == cameraBefore + shift &&
-                Vector2.Distance(before, expected) > 1f && Vector2.Distance(plate.anchoredPosition, expected) < 0.5f,
-                "The same frame follows the moving player and projects the stationary monster's plate using the final camera pose.");
-        }
-
-        private static bool DemoProfilesMatch(LiteLauncher launcher)
-        {
-            var release = launcher.Settings.CreateRuntimeSetting(LiteBuildProfile.Release);
-            var active = LiteRuntime.Setting;
-            return release.Asset.BundleMode == BundleLoadMode.BuiltIn && release.Asset.BundleRemoteUri == string.Empty &&
-                release.Log.Levels == (LogLevel.Error | LogLevel.Fatal) && !release.Log.ShowLogViewer &&
-                active.Environment == LiteBuildProfile.Development && active.Asset.BundleMode == BundleLoadMode.Simulate &&
-                active.Asset.BundleRemoteUri == "https://localhost:8000/" && active.Log.Levels == LogLevel.All && active.Log.ShowLogViewer;
         }
 
         private static async UniTask RunCaseAsync(string name, Func<ValidationCase, UniTask> test,

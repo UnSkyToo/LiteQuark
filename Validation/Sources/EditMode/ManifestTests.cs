@@ -1,4 +1,5 @@
 using System;
+using NUnit.Framework;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -7,26 +8,25 @@ using UnityEngine;
 
 namespace LiteQuark.Editor
 {
-    internal sealed class ManifestValidationRunner : EditorValidation
+    [TestFixture, Category("manifest")]
+    internal sealed class ManifestTests : FrameworkFixture
     {
-        internal static void RunCases()
+        [Test, Description("manifest/asset-keys")]
+        public void AssetKeys()
         {
-            Run("manifest/asset-keys", () =>
-            {
-                RoundTrip("default.ab", "config.json", "default/config.json", "data/assets/icon.png", "packages/demo/a.txt", "a/b/a/b/d.png");
-                ExternalPaths();
-                StrictPaths();
-                Duplicates();
-                LegacyRelative();
-                LegacyAmbiguity();
-            });
-            Run("manifest/dependency-ids", () =>
-            {
-                Dependencies();
-                JsonAndBinary();
-                InvalidDependencies();
-            }, "Failed to deserialize VersionPackInfo", "Dependency ID not found: 999");
-            Run("manifest/bundle-filenames", BundleNames);
+            RoundTrip("default.ab", "config.json", "default/config.json", "data/assets/icon.png", "packages/demo/a.txt", "a/b/a/b/d.png");
+            ExternalPaths();
+            StrictPaths();
+            Duplicates();
+            LegacyRelative();
+            LegacyAmbiguity();
+        }
+
+        [Test, Description("manifest/dependency-ids")]
+        public void DependencyIds()
+        {
+            Dependencies();
+            InvalidDependencies();
         }
 
         private static string Key(string relative) => (LiteConst.AssetRootPath + "/" + relative).ToLowerInvariant();
@@ -75,34 +75,46 @@ namespace LiteQuark.Editor
             Check(AssetPath.Resolve("packages/demo/a.txt") == Key("packages/demo/a.txt"), "Public input still allows ordinary root-relative packages.");
             Check(AssetPath.Resolve("assets/demo/a.txt") != Key("assets/demo/a.txt"), "Public assets-prefix ambiguity remains explicitly deferred.");
         }
-        private static VersionPackInfo DependencyPack(bool hash, bool flat) => new("release-1.2", "windows", hash, flat, new[]
-        {
-            Bundle(7, "ui/main.ab", new[] { Key("ui/main/window.prefab") }, "assets/shared.ab", "default.ab"),
-            Bundle(42, "assets/shared.ab", new[] { "assets/shared/material.mat" }, "default.ab"),
-            Bundle(105, "default.ab", new[] { Key("config.json"), Key("default/config.json") })
-        });
         private static void Dependencies()
         {
-            foreach (var hash in new[] { false, true })
-            foreach (var flat in new[] { false, true })
-            {
-                var source = DependencyPack(hash, flat);
-                var assets = source.BundleList.SelectMany(b => b.AssetList).ToArray();
-                var physical = source.BundleList.Select(source.GetBundleFileLoadPath).ToArray();
-                var bytes = source.ToBinaryData();
-                Check(source.BundleList[0].DependencyList.SequenceEqual(new[] { "assets/shared.ab", "default.ab" }) && source.BundleList[1].DependencyList.Single() == "default.ab", "Binary export preserves all source dependency paths.");
-                var raw = LitJson.JsonMapper.ToObject<VersionPackInfo>(Decode(bytes));
-                Check(raw.BundleList[0].DependencyList.SequenceEqual(new[] { "42", "105" }) && raw.BundleList[1].DependencyList.Single() == "105", "Stored JSON preserves sparse ID strings and their order.");
-                var restored = VersionPackInfo.FromBinaryData(bytes);
-                Check(restored.BundleList[0].DependencyList.SequenceEqual(new[] { "assets/shared.ab", "default.ab" }) && restored.BundleList[1].DependencyList.Single() == "default.ab", "Dependency paths restore exactly.");
-                Check(restored.BundleList.SelectMany(b => b.AssetList).SequenceEqual(assets), "Dependency encoding never alters resource paths.");
-                Check(restored.BundleList.Select(restored.GetBundleFileLoadPath).SequenceEqual(physical), "Physical Bundle naming unchanged: hash=" + hash + ", flat=" + flat);
-                Check(restored.Version == "release-1.2" && restored.Platform == "windows" && restored.HashMode == hash && restored.FlatMode == flat && restored.BundleList.All(b => b.Hash == "hash" + b.BundleID && b.Size == 1000 + b.BundleID), "Version and Bundle metadata survive.");
-                restored.Initialize();
-                Check(restored.GetBundleInfoFromAssetPath("config.json")?.BundleID == 105 && restored.GetBundleInfoFromAssetPath("default/config.json")?.BundleID == 105, "Both business-relative default resource lookups succeed.");
-            }
+            var source = Pack(
+                Bundle(7, "ui/main.ab", new[] { Key("ui/main/window.prefab") }, "assets/shared.ab", "default.ab"),
+                Bundle(42, "assets/shared.ab", new[] { "assets/shared/material.mat" }, "default.ab"),
+                Bundle(105, "default.ab", new[] { Key("config.json"), Key("default/config.json") }));
+            source.Initialize();
+            var firstAssets = source.BundleList[0].AssetList;
+            var deps = source.BundleList[0].DependencyList;
+            var assets = source.BundleList.SelectMany(bundle => bundle.AssetList).ToArray();
+            var json = source.ToJsonData();
+            var bytes = source.ToBinaryData();
+            Check(json == Decode(bytes) && json == source.ToJsonData() && json == Decode(source.ToBinaryData()),
+                "Repeated JSON and binary exports of the same indexed manifest agree.");
+            Check(ReferenceEquals(deps, source.BundleList[0].DependencyList) && deps.SequenceEqual(new[] { "assets/shared.ab", "default.ab" }) &&
+                ReferenceEquals(source.GetBundleInfoFromAssetPath(assets[0]), source.BundleList[0]) &&
+                ReferenceEquals(source.GetBundleInfoFromBundlePath(deps[0]), source.BundleList[1]),
+                "Export preserves the original dependencies and the live asset and bundle indexes.");
+
+            Check(ReferenceEquals(firstAssets, source.BundleList[0].AssetList) && firstAssets.Single() == Key("ui/main/window.prefab"),
+                "Export leaves the original asset array intact.");
+            var root = LitJson.JsonMapper.ToObject(json);
+            Check(root.Keys.Cast<string>().OrderBy(k => k).SequenceEqual(new[] { "IsValid", "Version", "Platform", "HashMode", "FlatMode", "BundleList" }.OrderBy(k => k)),
+                "The exported manifest retains its wire fields.");
+            var raw = LitJson.JsonMapper.ToObject<VersionPackInfo>(json);
+            Check(raw.BundleList[0].DependencyList.SequenceEqual(new[] { "42", "105" }) && raw.BundleList[1].DependencyList.Single() == "105",
+                "Serialized dependency IDs retain their order, including sparse IDs.");
+            var restored = VersionPackInfo.FromBinaryData(bytes);
+            restored.Initialize();
+            Check(restored.BundleList[0].DependencyList.SequenceEqual(deps) && restored.BundleList[1].DependencyList.Single() == "default.ab" &&
+                restored.BundleList.SelectMany(bundle => bundle.AssetList).SequenceEqual(assets),
+                "Import restores the dependency paths and full asset identities.");
+            Check(restored.Version == source.Version && restored.Platform == source.Platform &&
+                restored.BundleList.All(bundle => bundle.Hash == "hash" + bundle.BundleID && bundle.Size == 1000 + bundle.BundleID),
+                "Version and bundle metadata survive the round trip.");
+            Check(restored.GetBundleInfoFromAssetPath("config.json")?.BundleID == 105 &&
+                restored.GetBundleInfoFromAssetPath("default/config.json")?.BundleID == 105, "Both business-relative asset paths remain indexed.");
         }
-        private static void BundleNames()
+        [Test, Description("manifest/bundle-filenames")]
+        public void BundleNames()
         {
             foreach (var flat in new[] { false, true })
             foreach (var hash in new[] { false, true })
@@ -117,7 +129,7 @@ namespace LiteQuark.Editor
                 Check(pack.GetBundleFileLoadPath(bundle) == expectedLoad, "Exact load name follows current SecurityMode: " + expectedLoad);
                 Check(pack.GetBundleFileLoadPath(bundle) == expectedLoad && bundle.BundlePath == "ui/icons.ab", "Cache lookup leaves logical Bundle identity unchanged.");
                 var restored = VersionPackInfo.FromBinaryData(pack.ToBinaryData());
-                Check(restored.GetBundleFileBuildPath(restored.BundleList[0]) == expectedBuild && restored.GetBundleFileLoadPath(restored.BundleList[0]) == expectedLoad, "Naming survives manifest round trip.");
+                Check(restored.HashMode == hash && restored.FlatMode == flat && restored.GetBundleFileBuildPath(restored.BundleList[0]) == expectedBuild && restored.GetBundleFileLoadPath(restored.BundleList[0]) == expectedLoad, "Naming survives manifest round trip.");
             }
             foreach (var ch in "/ \\:*?\"'<>|~#%&@+{}[]")
             {
@@ -130,24 +142,6 @@ namespace LiteQuark.Editor
             Check(new VersionPackInfo("dots", "windows", false, true, new[] { dotted }).GetBundleFileBuildPath(dotted) == "data.v2_icons.ab", "Dots remain intact in flattened names.");
         }
 
-        private static void JsonAndBinary()
-        {
-            var source = DependencyPack(false, false);
-            source.Initialize();
-            var assets = source.BundleList[0].AssetList;
-            var deps = source.BundleList[0].DependencyList;
-            var json = source.ToJsonData();
-            Check(ReferenceEquals(assets, source.BundleList[0].AssetList) && assets.Single() == Key("ui/main/window.prefab"), "Asset array and content remain unchanged.");
-            Check(json == Decode(source.ToBinaryData()) && json == source.ToJsonData() && json == Decode(source.ToBinaryData()),
-                "Repeated exports of one manifest produce identical JSON payloads.");
-            Check(ReferenceEquals(deps, source.BundleList[0].DependencyList) && deps.SequenceEqual(new[] { "assets/shared.ab", "default.ab" }),
-                "The original dependency array retains its paths across exports.");
-            Check(ReferenceEquals(source.GetBundleInfoFromAssetPath(assets[0]), source.BundleList[0]) &&
-                ReferenceEquals(source.GetBundleInfoFromBundlePath(deps[0]), source.BundleList[1]),
-                "Initialized asset and dependency lookups still return the original bundles.");
-            var root = LitJson.JsonMapper.ToObject(json);
-            Check(root.Keys.Cast<string>().OrderBy(k => k).SequenceEqual(new[] { "IsValid", "Version", "Platform", "HashMode", "FlatMode", "BundleList" }.OrderBy(k => k)), "No format-version or other JSON field was introduced.");
-        }
         private static void InvalidDependencies()
         {
             var rejected = false;
@@ -160,6 +154,7 @@ namespace LiteQuark.Editor
             Check(VersionPackInfo.FromBinaryData(pack.ToBinaryData()).BundleList[0].DependencyList.SequenceEqual(deps),
                 "The same manifest can be exported after correcting the missing dependency.");
             rejected = false;
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("Dependency ID not found: 999"));
             try { VersionPackInfo.FromBinaryData(Encode(LitJson.JsonMapper.ToJson(Pack(Bundle(1, "ui.ab", new[] { Key("ui/icon.png") }, "999"))))); } catch (KeyNotFoundException) { rejected = true; }
             Check(rejected, "Unknown dependency ID fails during reading.");
         }

@@ -4,6 +4,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using LiteQuark.Runtime;
 using UnityEngine;
+using static LiteQuark.Editor.BundleFixtures;
 
 namespace LiteQuark.Editor
 {
@@ -66,10 +67,10 @@ namespace LiteQuark.Editor
                 }, row => (row.Region, row.Code));
 
                 var loading = config.LoadAll();
-                await Wait(() => content.Content.Locater.Manual.ContainsKey("text.ab") &&
+                await DriveAssetsUntil(() => content.Content.Locater.Manual.ContainsKey("text.ab") &&
                     content.Content.Locater.Manual.ContainsKey("config.ab"), "Both config Bundles are in flight");
                 content.Content.Finish("config.ab", true);
-                await Wait(() => binaryParsed, "Binary config while text is still pending");
+                await DriveAssetsUntil(() => binaryParsed, "Binary config while text is still pending");
                 var binary = config.GetTable<(byte Region, byte Code, byte Value), (byte Region, byte Code)>();
                 Check(!loading.Status.IsCompleted() && binary.TryGet((7, 128), out var first) && first.Value == 255 &&
                     binary.TryGet((7, 129), out var second) && second.Value == 0,
@@ -108,7 +109,7 @@ namespace LiteQuark.Editor
                 try { await task; } catch (OperationCanceledException) { cancelled = true; }
                 Check(cancelled, "Closing cancels accepted config consumers.");
             }
-            await Wait(() => retained.IsDone, "Shared late TextAsset");
+            await DriveAssetsUntil(() => retained.IsDone, "Shared late TextAsset");
             Check(retained.Result != null && parses == 0,
                 "Only the independent owner receives the late asset and the cancelled loads skip parsing.");
         }
