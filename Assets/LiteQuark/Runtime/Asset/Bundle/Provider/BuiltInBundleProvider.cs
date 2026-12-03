@@ -36,9 +36,12 @@ namespace LiteQuark.Runtime
         public ILoadBundleTask LoadBundle(string bundlePath, string hash)
         {
             var bundleUri = GetRuntimeFullPath(bundlePath);
-            var task = new LoadLocalBundleTask(bundleUri);
+            // WebGL serves StreamingAssets over HTTP; a persistent copy is still a local file.
+            BaseTask task = PathUtils.IsHttpUri(bundleUri)
+                ? new LoadRemoteBundleTask(bundleUri, null)
+                : new LoadLocalBundleTask(bundleUri);
             LiteRuntime.Task.AddTask(task, LiteConst.TaskGroupId.Asset, TaskPriority.Urgent);
-            return task;
+            return (ILoadBundleTask)task;
         }
     }
 }

@@ -104,7 +104,7 @@ namespace LiteQuark.Runtime
 
         protected override void OnExecute()
         {
-            if (Application.internetReachability == NetworkReachability.NotReachable)
+            if (PathUtils.IsHttpUri(Uri.OriginalString) && Application.internetReachability == NetworkReachability.NotReachable)
             {
                 Fail(new InvalidOperationException($"Network is not reachable: {Uri}"));
                 return;

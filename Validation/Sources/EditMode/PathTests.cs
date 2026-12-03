@@ -92,6 +92,11 @@ namespace LiteQuark.Editor
 
         private static void LocalUriForms()
         {
+            Check(PathUtils.IsHttpUri("http://localhost/StreamingAssets/ui.ab") &&
+                PathUtils.IsHttpUri("HTTPS://example.com/StreamingAssets/ui.ab"), "WebGL StreamingAssets uses HTTP transport.");
+            Check(!PathUtils.IsHttpUri("file:///game/version.txt") &&
+                !PathUtils.IsHttpUri("jar:file:///data/app/base.apk!/assets/version.txt") &&
+                !PathUtils.IsHttpUri(PathUtils.GetPersistentDataPath("LiteQuark", "version.txt")), "Local and APK manifest addresses do not need HTTP transport.");
             Check(PathUtils.ConcatUri("file:///C:/My%20Game/StreamingAssets", "LiteQuark", "UI/My Icon.ab") ==
                 "file:///C:/My%20Game/StreamingAssets/LiteQuark/UI/My%20Icon.ab", "File URI keeps its scheme and existing escaped base path.");
             Check(PathUtils.ConcatUri("jar:file:///data/app/base.apk!/assets", "LiteQuark", "UI/My Icon.ab") ==

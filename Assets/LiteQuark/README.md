@@ -10,7 +10,7 @@ LiteQuark 是轻量级 Unity 框架，提供应用启动、生命周期、资源
 
 1. 在常驻启动场景的 GameObject 上挂载 `LiteLauncher`。独立关卡用 `LoadSceneHandle` 叠加加载，离开时释放对应 Handle。
 2. 在 Launcher 编辑 **Common / Task / Asset / Action / Log**。通过 **System List > +** 注册扩展系统并编辑该条目的设置。
-3. 按需选择 **Game Entry**。入口是实现 `IGameEntry`、具有公共无参构造函数的 C# 类。仅由 Inspector 引用的入口使用 `[Preserve]` 或 `link.xml` 保留构造函数。
+3. 按需选择 **Game Entry**。入口是实现 `IGameEntry`、具有公共无参构造函数的 C# 类。对仅通过 Launcher 类型名引用的自定义入口和扩展系统，在类上标注 `[Preserve]` 或用项目的 `link.xml` 保留其无参构造函数。
 
 ```csharp
 using System.Threading;
@@ -49,6 +49,8 @@ public sealed class GameEntry : IGameEntry
 | `ISystemSettingProvider<TSetting>` | 框架在初始化前注入可写 `Setting`；配置须可序列化、有无参构造，并实现 `ISystemSetting` |
 
 程序化注册在启动前填写 `LiteSystemEntry` 的程序集限定类型名及可选的 `Setting`。缺少所需配置时使用默认实例并记录警告。修改列表不会动态注册系统。
+
+Core 和 Addons 自带 Player 裁剪规则，UPM 安装和直接复制源码均可使用。业务继承 `Singleton<T>` 时，在项目 `Assets` 下的 `link.xml` 中保留该类型的非公开无参构造函数，或在构造函数上标注 `[UnityEngine.Scripting.RequiredMember]`。可参考 [Core 的裁剪规则](Runtime/link.xml)。
 
 晚更新复用本帧的 deltaTime，只在 Running 且未暂停时分发（`CanLateTick`）。自定义驱动应在同一帧先 `Tick(deltaTime)` 再 `LateTick()`。`Common.TimeScale` 只在 Editor 缩放正常更新的 deltaTime，不修改 `Time.timeScale`。
 
@@ -93,7 +95,7 @@ UI、Audio、Effect、Network、Data、Config 属于 `LiteQuark.Addons`；安装
 
 ## 依赖与版本
 
-核心依赖 uGUI（`com.unity.ugui`）；直接复制源码时，请在目标项目启用该包。核心随包包含 UniTask、LitJson 和 IngameDebugConsole，Runtime 与 Editor 分属独立程序集。
+UPM 按 [package.json](package.json) 安装 uGUI 和所需的 Unity 内置模块。直接复制源码时，在目标项目启用相同依赖。核心随包包含 UniTask、LitJson 和 IngameDebugConsole，Runtime 与 Editor 分属独立程序集。
 
 ## 许可证
 

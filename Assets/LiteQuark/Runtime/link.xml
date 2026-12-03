@@ -1,0 +1,32 @@
+<linker>
+    <assembly fullname="LiteQuark.Runtime">
+        <type fullname="LiteQuark.Runtime.LiteRuntime" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.SystemCenter" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.ISystemSettingProvider`1">
+            <property name="Setting" />
+        </type>
+        <!-- LitJson reads and writes these manifest properties by name. -->
+        <type fullname="LiteQuark.Runtime.VersionPackInfo">
+            <method signature="System.Void .ctor()" />
+            <property name="IsValid" />
+            <property name="Version" />
+            <property name="Platform" />
+            <property name="HashMode" />
+            <property name="FlatMode" />
+            <property name="BundleList" />
+        </type>
+        <type fullname="LiteQuark.Runtime.BundleInfo">
+            <method signature="System.Void .ctor()" />
+            <property name="BundleID" />
+            <property name="BundlePath" />
+            <property name="Hash" />
+            <property name="Size" />
+            <property name="AssetList" />
+            <property name="DependencyList" />
+        </type>
+    </assembly>
+</linker>

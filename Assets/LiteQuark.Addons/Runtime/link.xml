@@ -1,0 +1,32 @@
+<linker>
+    <assembly fullname="LiteQuark.Runtime.Addons">
+        <!-- Launcher entries name systems by string and can omit their settings. -->
+        <type fullname="LiteQuark.Runtime.AudioSystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.ConfigSystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.DataSystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.DataSystemSetting">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.EffectSystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.NetworkSystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.NetworkSystemSetting">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.UISystem">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.UISystemSetting">
+            <method signature="System.Void .ctor()" />
+        </type>
+    </assembly>
+</linker>

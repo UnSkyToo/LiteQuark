@@ -21,6 +21,7 @@ namespace LiteQuark.Editor
             sb.AppendLine("using System.Collections.Generic;");
             sb.AppendLine("using LiteQuark.Runtime;");
             sb.AppendLine("using LitJson;");
+            sb.AppendLine("using UnityEngine.Scripting;");
             sb.AppendLine();
 
             if (!string.IsNullOrEmpty(codeNamespace))
@@ -30,12 +31,13 @@ namespace LiteQuark.Editor
             }
 
             // Data class
+            sb.AppendLine("    [Preserve]");
             sb.AppendLine($"    public sealed class {pascalName}Data : IConfigData");
             sb.AppendLine("    {");
 
             foreach (var col in schema.Columns)
             {
-                sb.AppendLine($"        public {col.CSharpTypeName} {col.PascalName} {{ get; set; }}");
+                sb.AppendLine($"        [RequiredMember] public {col.CSharpTypeName} {col.PascalName} {{ get; set; }}");
             }
 
             sb.AppendLine("    }");
@@ -44,6 +46,7 @@ namespace LiteQuark.Editor
             // Table class with ParseList
             sb.AppendLine($"    public static class {pascalName}Table");
             sb.AppendLine("    {");
+            sb.AppendLine("        [Preserve]");
             sb.AppendLine($"        private sealed class Wrapper {{ public List<{pascalName}Data> items; }}");
             sb.AppendLine();
             sb.AppendLine($"        public static List<{pascalName}Data> ParseList(string json)");

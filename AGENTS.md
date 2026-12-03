@@ -17,6 +17,7 @@
 
 - Follow nearby C# style: four spaces, braces on separate lines, PascalCase types/methods/properties, camelCase locals, and the existing private-field convention. Preserve module namespaces.
 - Keep runtime/editor assembly boundaries intact. Editor APIs in runtime source require `UNITY_EDITOR` guards; editor tools belong in Editor assemblies.
+- When adding, renaming, moving or removing Player reflection targets (Launcher systems and settings, singleton constructors, LitJson manifest properties), update the owning module's `Runtime/link.xml`. Preserve only the required members and verify the affected path in a Player with High managed stripping.
 - Preserve Unity asset GUIDs. Include matching `.meta` files for added, moved, or renamed assets and folders.
 - Do not hand-edit generated `Library`, `Temp`, `Logs`, `obj`, `.csproj`, or `.sln` files. Keep third-party code, license notices and imported assets unchanged unless relevant to the task.
 - Asset ownership is Handle-based: retain the Handle while its resource is in use and release through `Dispose()`. Update consumers and documentation when changing public APIs or serialized configuration.

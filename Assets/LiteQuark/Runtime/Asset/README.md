@@ -86,7 +86,7 @@ await preload;
 | `EnableRetain` / `BundleRetainTime` | Bundle 零引用保留缓存开关／时间，默认 true／300 秒 |
 
 - **Simulate** 按当前构建目标收集清单，不需要预构建 Bundle。改动收录、分包或依赖后须重新初始化。物理文件名、平台构建、压缩、下载、原生卸载及同名场景限制用 BuiltIn 或 Remote 验证。
-- **BuiltIn** 优先使用 `persistentDataPath/LiteQuark` 中存在的文件，缺失时使用 `StreamingAssets/LiteQuark`。编辑器默认 `EditorForceStreamingAssets = true`，直接使用 StreamingAssets。persistent 文件存在但损坏时不会回退。
+- **BuiltIn** 优先使用 `persistentDataPath/LiteQuark` 中存在的文件，缺失时使用 `StreamingAssets/LiteQuark`。本地清单可离线读取。WebGL 通过 HTTP(S) 读取服务器上的 StreamingAssets。编辑器默认 `EditorForceStreamingAssets = true`，直接使用 StreamingAssets。persistent 文件存在但损坏时不会回退。
 - **Remote** 从 CDN 获取清单和 Bundle。清单请求使用随机参数 `t`，重试沿用同一值；CDN 应将它计入清单缓存键，或对清单路径启用绕过缓存或回源验证。Bundle 仍可按地址和 Hash 缓存。启动中关闭会中止在途清单和重试。
 
 ## 加载优先级

@@ -1,0 +1,23 @@
+<linker>
+    <assembly fullname="Assembly-CSharp">
+        <!-- Singleton<T> invokes the non-public constructor when a manager is used. -->
+        <type fullname="LiteBattle.Runtime.LiteNexusEngine" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteNexusDataManager" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteInputManager" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteEntityManager" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteCameraManager" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteCollisionManager" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+    </assembly>
+</linker>

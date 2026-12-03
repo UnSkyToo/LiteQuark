@@ -48,6 +48,12 @@ namespace LiteQuark.Runtime
             return ConcatUri(ConcatUri(baseUri, path1), path2);
         }
 
+        internal static bool IsHttpUri(string path)
+        {
+            return path.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                   path.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string GetParentPath(string path)
         {
             if (string.IsNullOrEmpty(path))

@@ -4,8 +4,8 @@
 
 计划版本：`0.5.0`。从 `0.4.3` 升级：最低 Unity 版本为 **2022.3.62f3**。自定义系统随核心包改用 `Initialize(CancellationToken ct = default)` 和 `UniTask DisposeAsync()`。
 
-- **包分发**：依赖 Core `0.5.0` 和 uGUI `1.0.0`，包内附 [MIT 许可证](LICENSE.md)及[第三方许可声明](Third%20Party%20Notices.md)。
-- **[配置表](Runtime/Config/README.md)**：新增 ConfigSystem 和 Excel 工具，支持从 Excel 导出 JSON 和 C#，运行时支持自定义主键。
+- **包分发**：依赖 Core `0.5.0`、uGUI 及 Animation、Audio 模块，包内附 [MIT 许可证](LICENSE.md)及[第三方许可声明](Third%20Party%20Notices.md)。
+- **[配置表](Runtime/Config/README.md)**：新增 ConfigSystem 和 Excel 工具，支持从 Excel 导出 JSON 和 C#，运行时支持自定义主键。已使用预发布版生成配置代码的项目，请全选并强制导出一次，使 Player 裁剪后仍能反序列化表数据。
 - **[UI](Runtime/UI/README.md)**：系统创建跨场景 Canvas，原先依赖场景根节点的代码改用 `CanvasRoot`。`OpenUI` 支持取消，系统关闭时在途打开会抛 `OperationCanceledException`；界面支持 `ILateTick`。
 - **[Data](Runtime/Data/README.md)**：关闭会等待已受理的异步读写和 Provider 切换。自定义 Provider 的 `Initialize` 增加 `CancellationToken ct = default`。
 - **[Network](Runtime/Network/README.md)**：移除 `INetworkChannel` 和 `IProtocolCodec`。业务若使用这两个接口，请将需要的通道或编解码契约移到业务程序集。关闭发出取消后立即返回，必须取得结果的请求应在关闭前等待。被取消的普通请求和上传返回失败响应，下载抛取消异常。

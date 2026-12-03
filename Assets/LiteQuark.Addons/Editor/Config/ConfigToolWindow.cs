@@ -331,89 +331,48 @@ namespace LiteQuark.Editor
 
             try
             {
-                // Collect selected files
-                var selectedFiles = new List<ExcelFileInfo>();
-                foreach (var file in _excelFiles)
-                {
-                    if (file.Selected) selectedFiles.Add(file);
-                }
-
-                if (selectedFiles.Count == 0)
+                var selectedCount = GetSelectedCount();
+                if (selectedCount == 0)
                 {
                     Log("No files selected.");
                     return;
                 }
 
-                if (forceAll)
-                {
-                    foreach (var file in selectedFiles)
-                    {
-                        _cache.RemoveHash(file.FullPath);
-                    }
-                }
-
-                Log($"Exporting {selectedFiles.Count} file(s)...");
-
-                // Registration info needs ALL files (selected + unselected) to generate complete ConfigSystemGenerated.cs
-                var allRegistrations = new List<TableRegistrationInfo>();
-                var anyChanged = false;
-
-                // Process selected files for export
-                var selectedPaths = new HashSet<string>();
-                foreach (var file in selectedFiles)
-                {
-                    selectedPaths.Add(file.FullPath);
-                }
-
+                Log($"Exporting {selectedCount} file(s)...");
+                var registrations = new List<TableRegistrationInfo>();
+                var success = true;
                 foreach (var file in _excelFiles)
                 {
-                    if (selectedPaths.Contains(file.FullPath))
+                    try
                     {
-                        var changed = forceAll || _cache.IsFileChanged(file.FullPath);
-                        if (!changed)
+                        var rebuild = file.Selected && (forceAll || _cache.IsFileChanged(file.FullPath));
+                        if (ProcessWorkbook(file, rebuild, registrations))
                         {
-                            CollectRegistrationInfo(file.FullPath, allRegistrations);
-                            Log($"[Skip] {file.FileName} (unchanged)");
+                            if (rebuild)
+                            {
+                                _cache.UpdateHash(file.FullPath);
+                            }
                             continue;
                         }
-
-                        anyChanged = true;
-                        Log($"[Export] {file.FileName}");
-
-                        try
-                        {
-                            ExportExcelFile(file.FullPath, allRegistrations);
-                            _cache.UpdateHash(file.FullPath);
-                        }
-                        catch (Exception ex)
-                        {
-                            Log($"  ERROR: {ex.Message}");
-                            Debug.LogException(ex);
-                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        // Unselected files still contribute registration info
-                        CollectRegistrationInfo(file.FullPath, allRegistrations);
+                        Log($"[Failed] {file.FileName}: {ex.Message}");
+                        Debug.LogException(ex);
                     }
+
+                    _cache.RemoveHash(file.FullPath);
+                    success = false;
                 }
 
-                if (allRegistrations.Count > 0)
-                {
-                    var regPath = Path.Combine(ConfigToolCache.CodeOutputFolder, "ConfigSystemGenerated.cs");
-                    CodeGenerator.GenerateRegistration(allRegistrations, regPath, ConfigToolCache.CodeNamespace, ConfigToolCache.JsonBasePath);
-                    Log($"Generated: ConfigSystemGenerated.cs ({allRegistrations.Count} table(s))");
-                }
+                var regPath = Path.Combine(ConfigToolCache.CodeOutputFolder, "ConfigSystemGenerated.cs");
+                CodeGenerator.GenerateRegistration(registrations, regPath, ConfigToolCache.CodeNamespace, ConfigToolCache.JsonBasePath);
+                Log($"Generated: ConfigSystemGenerated.cs ({registrations.Count} table(s))");
 
                 _cache.Save();
                 RefreshExcelFileList();
-
-                if (anyChanged)
-                {
-                    AssetDatabase.Refresh();
-                }
-
-                Log("Export completed.");
+                AssetDatabase.Refresh();
+                Log(success ? "Export completed." : "Export completed with errors.");
             }
             catch (Exception ex)
             {
@@ -426,82 +385,63 @@ namespace LiteQuark.Editor
             }
         }
 
-        private void ExportExcelFile(string excelFile, List<TableRegistrationInfo> allRegistrations)
+        private bool ProcessWorkbook(ExcelFileInfo file, bool rebuild, List<TableRegistrationInfo> registrations)
         {
-            var dataSet = ExcelReader.ReadExcel(excelFile);
-
+            var success = true;
+            var dataSet = ExcelReader.ReadExcel(file.FullPath);
             foreach (DataTable table in dataSet.Tables)
             {
-                if (table.TableName.StartsWith("#"))
+                if (table.TableName.StartsWith("#") || table.Rows.Count < 3)
                 {
                     continue;
                 }
 
-                if (table.Rows.Count < 3)
-                {
-                    Log($"  [Skip] Sheet '{table.TableName}' (too few rows)");
-                    continue;
-                }
-
-                Log($"  Processing sheet: {table.TableName}");
-
-                var (schema, rows) = SheetParser.Parse(table, excelFile);
-
-                var errors = Validator.Validate(schema, rows);
-                if (errors.Count > 0)
-                {
-                    foreach (var error in errors)
-                    {
-                        Log($"    Validation Error: {error}");
-                    }
-                    Log($"  [Failed] Sheet '{table.TableName}' has {errors.Count} validation error(s).");
-                    continue;
-                }
-
-                var jsonFileName = $"{schema.Name.ToLowerInvariant()}.json";
+                var pascalName = NameUtils.ToPascalCase(table.TableName);
+                var jsonFileName = $"{table.TableName.ToLowerInvariant()}.json";
                 var jsonPath = Path.Combine(ConfigToolCache.JsonOutputFolder, jsonFileName);
-                JsonExporter.Export(schema, rows, jsonPath);
-                Log($"    -> {jsonPath}");
+                var dataPath = Path.Combine(ConfigToolCache.CodeOutputFolder, "Data", $"{pascalName}Data.cs");
 
-                var dataPath = Path.Combine(ConfigToolCache.CodeOutputFolder, "Data", $"{schema.PascalName}Data.cs");
-                CodeGenerator.GenerateDataClass(schema, dataPath, ConfigToolCache.CodeNamespace);
-                Log($"    -> {dataPath}");
-
-                allRegistrations.Add(new TableRegistrationInfo
+                if (rebuild || !File.Exists(dataPath) || !File.Exists(jsonPath))
                 {
-                    DataClassName = schema.PascalName + "Data",
-                    TableClassName = schema.PascalName + "Table",
+                    if (!file.Selected)
+                    {
+                        continue;
+                    }
+                    if (!ExportSheet(table, file.FullPath, jsonPath, dataPath))
+                    {
+                        success = false;
+                        continue;
+                    }
+                }
+
+                registrations.Add(new TableRegistrationInfo
+                {
+                    DataClassName = pascalName + "Data",
+                    TableClassName = pascalName + "Table",
                     JsonFileName = jsonFileName,
                 });
             }
+            return success;
         }
 
-        private void CollectRegistrationInfo(string excelFile, List<TableRegistrationInfo> allRegistrations)
+        private bool ExportSheet(DataTable table, string excelFile, string jsonPath, string dataPath)
         {
-            try
+            var (schema, rows) = SheetParser.Parse(table, excelFile);
+            var errors = Validator.Validate(schema, rows);
+            if (errors.Count > 0)
             {
-                var dataSet = ExcelReader.ReadExcel(excelFile);
-
-                foreach (DataTable table in dataSet.Tables)
+                foreach (var error in errors)
                 {
-                    if (table.TableName.StartsWith("#")) continue;
-                    if (table.Rows.Count < 3) continue;
-
-                    var tableName = table.TableName;
-                    var pascalName = NameUtils.ToPascalCase(tableName);
-
-                    allRegistrations.Add(new TableRegistrationInfo
-                    {
-                        DataClassName = pascalName + "Data",
-                        TableClassName = pascalName + "Table",
-                        JsonFileName = $"{tableName.ToLowerInvariant()}.json",
-                    });
+                    Log($"    Validation Error: {error}");
                 }
+                Log($"[Failed] {table.TableName} in {Path.GetFileName(excelFile)}");
+                return false;
             }
-            catch (Exception ex)
-            {
-                Log($"  Warning: failed to read {Path.GetFileName(excelFile)} for registration info: {ex.Message}");
-            }
+
+            JsonExporter.Export(schema, rows, jsonPath);
+            CodeGenerator.GenerateDataClass(schema, dataPath, ConfigToolCache.CodeNamespace);
+            Log($"[Export] {table.TableName} -> {jsonPath}, {dataPath}");
+            return true;
         }
 
         private void Clean()
