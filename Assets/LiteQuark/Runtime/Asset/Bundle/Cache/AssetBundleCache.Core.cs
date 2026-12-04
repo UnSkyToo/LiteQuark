@@ -51,14 +51,10 @@ namespace LiteQuark.Runtime
                 _assetCacheMap.Values.Select(asset => asset.GetVisitorInfo()).ToArray());
         }
 
+        internal void MarkUnloading() => Stage = AssetCacheStage.Unloading;
+
         internal void BeginReleaseContents(List<UniTask> cleanups)
         {
-            if (Stage == AssetCacheStage.Unloaded)
-            {
-                return;
-            }
-            Stage = AssetCacheStage.Unloading;
-
             foreach (var asset in _assetCacheMap.Values)
             {
                 cleanups.Add(asset.DisposeAsync());
@@ -110,7 +106,7 @@ namespace LiteQuark.Runtime
             }
 
             // 在途读取和场景卸载始终持有 Bundle Lease，零引用缓存无需取消或等待。
-            Stage = AssetCacheStage.Unloading;
+            MarkUnloading();
             foreach (var asset in _assetCacheMap.Values)
             {
                 asset.CompleteUnload();
@@ -121,8 +117,6 @@ namespace LiteQuark.Runtime
 
         internal void CompleteUnload()
         {
-            Stage = AssetCacheStage.Unloading;
-
             _assetCacheMap.Clear();
             _sceneCacheMap = null;
 

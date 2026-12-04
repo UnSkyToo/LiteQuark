@@ -221,16 +221,27 @@ namespace LiteQuark.Editor
 
         private static async UniTask ShutdownWithPendingDependency()
         {
-            var delayed = New(true);
-            var pending = delayed.Asset<GameObject>(PrefabPath);
-            delayed.Provider.Tick(0);
-            var main = delayed.Finish("a.ab", true);
-            Check(main != null && ReferenceEquals(NativeBundle(delayed.Cache("a.ab").Bundle), main) && !pending.IsDone,
-                "The cache owns the main Bundle while the prefab waits for its dependency.");
-            await delayed.Shutdown();
-            Check(main == null && pending.State == AssetHandleState.Failed,
-                "Shutdown releases the delivered main Bundle and fails the pending prefab.");
-            await Cleanup();
+            foreach (var dependencyFirst in new[] { true, false })
+            {
+                var delayed = New(true);
+                var material = dependencyFirst ? delayed.Asset<Material>(MaterialPath) : null;
+                var prefab = delayed.Asset<GameObject>(PrefabPath);
+                material ??= delayed.Asset<Material>(MaterialPath);
+                delayed.Provider.Tick(0);
+                var main = delayed.Finish("a.ab", true);
+                var order = dependencyFirst ? "dependency first" : "parent first";
+                Check(main != null && ReferenceEquals(NativeBundle(delayed.Cache("a.ab").Bundle), main) && !prefab.IsDone && !material.IsDone,
+                    $"The cache owns the main Bundle while both Handles wait ({order}).");
+
+                var closing = delayed.Shutdown();
+                var heldDuringCleanup = closing.Status == UniTaskStatus.Pending && main != null;
+                var handlesFailed = prefab.State == AssetHandleState.Failed && material.State == AssetHandleState.Failed;
+                await closing;
+                Check(handlesFailed, $"Shutdown fails both pending Handles before cleanup completes ({order}).");
+                Check(heldDuringCleanup, $"The native main Bundle stays loaded while shutdown is pending ({order}).");
+                Check(main == null, $"Shutdown releases the main Bundle after cleanup ({order}).");
+                await Cleanup();
+            }
 
             var h = New();
             var handle = h.Asset<GameObject>(PrefabPath);

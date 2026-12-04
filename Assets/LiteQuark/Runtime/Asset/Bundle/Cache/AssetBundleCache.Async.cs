@@ -177,7 +177,6 @@ namespace LiteQuark.Runtime
         {
             if (Stage is AssetCacheStage.Unloading or AssetCacheStage.Unloaded)
             {
-                ReleaseBundle();
                 return;
             }
 

@@ -49,6 +49,12 @@ namespace LiteQuark.Runtime
             }
             _isDisposed = true;
 
+            // 关闭依赖会同步通知父包，先让所有缓存进入关闭状态。
+            foreach (var cache in _bundleCacheMap.Values)
+            {
+                cache.MarkUnloading();
+            }
+
             var cleanups = new List<UniTask>();
             if (_bundleLoader != null)
             {

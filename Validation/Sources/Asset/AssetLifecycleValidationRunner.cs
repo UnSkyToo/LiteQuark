@@ -21,7 +21,7 @@ namespace LiteQuark.Editor
             await BundleSuiteRunner.Run("lifecycle/queued-cancel", QueuedCancel);
             await BundleSuiteRunner.Run("lifecycle/submitted-asset", SubmittedAsset);
             await BundleSuiteRunner.Run("lifecycle/undelivered-bundle", ShutdownBeforeBundleDelivery);
-            await BundleSuiteRunner.Run("lifecycle/close-with-dependency", ShutdownWithPendingDependency, "Bundle load failed");
+            await BundleSuiteRunner.Run("lifecycle/close-with-dependency", ShutdownWithPendingDependency);
             await BundleSuiteRunner.Run("lifecycle/remote-cleanup", RemoteCleanup);
             await BundleSuiteRunner.Run("lifecycle/scene-path-ownership", ScenePathOwnership);
             await BundleSuiteRunner.Run("lifecycle/submitted-scene", SubmittedScene);
