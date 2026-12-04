@@ -9,6 +9,19 @@
         <type fullname="LiteQuark.Runtime.ISystemSettingProvider`1">
             <property name="Setting" />
         </type>
+        <!-- ObjectPoolSystem creates each requested built-in pool through AddPool<TPool>. -->
+        <type fullname="LiteQuark.Runtime.ActiveGameObjectPool" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.EmptyGameObjectPool" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.PositionGameObjectPool" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteQuark.Runtime.ParticlePool" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
         <!-- LitJson reads and writes these manifest properties by name. -->
         <type fullname="LiteQuark.Runtime.VersionPackInfo">
             <method signature="System.Void .ctor()" />

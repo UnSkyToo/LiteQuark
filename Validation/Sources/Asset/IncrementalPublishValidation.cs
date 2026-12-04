@@ -60,6 +60,9 @@ namespace LiteQuark.Editor
                 }
 
                 var first = Build("A");
+                var playerOptions = AppGenerateProjectStep.CreateBuildPlayerOptions(builder, builder.GetAppOutputPath());
+                Check(playerOptions.assetBundleManifestPath == Path.Combine(builder.GetBundleCachePath(), "BundleCache.manifest") &&
+                    File.Exists(playerOptions.assetBundleManifestPath), "Player build uses the native manifest from the matching Bundle cache.");
                 Check(projectCallbacks.Count == 2 && !projectCallbacks[0].HasValue && projectCallbacks[1]?.IsSuccess == true &&
                     !string.IsNullOrEmpty(projectCallbacks[1]?.EndTime), "A successful build sends Pre then Post with the completed report.");
                 config.ResConfig.IncrementalBuild = true;

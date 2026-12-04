@@ -4,7 +4,7 @@
 
 计划版本：`0.5.0`。从 `0.4.3` 升级：最低 Unity 版本为 **2022.3.62f3**。
 
-- **包分发**：声明 uGUI 和资源加载所需的 Unity 内置模块，包内附 [MIT 许可证](LICENSE.md)及[第三方许可声明](Third%20Party%20Notices.md)。直接复制源码时，目标项目需启用 [package.json](package.json) 中的依赖。
+- **包分发**：声明 uGUI、Android 日志控制台使用的 JNI 模块及资源加载所需的 Unity 模块，包内附 [MIT 许可证](LICENSE.md)及[第三方许可声明](Third%20Party%20Notices.md)。直接复制源码时，目标项目需启用 [package.json](package.json) 中的依赖。
 - **Launcher**：升级前备份场景和 Prefab，旧配置须手工转填到 **Release** 默认值和 **Development** 覆盖。将旧 `ILogic` 合并为 `IGameEntry`，把扩展系统及其参数填入 **System List**，恢复 UI 相机等场景引用。见 [Launcher 指南](README.md#release-默认值与-development-覆盖)。
 - **资源构建**：将旧 Resource 资源纳入 Bundle，从源资源重建 Bundle 和版本清单并配套部署；旧相对路径清单不能通过读入再导出迁移。旧 `AssetMode`／`BundleLocater` 改用 `BundleMode`：Editor 模式改用 `Simulate=0`，旧 `BuiltIn=0` 和 `Remote=1` 分别迁为 `1` 和 `2`。发布资源前关闭 `DryRunBuild`。增量构建成功后，`Res` 目录只包含本次版本清单及其引用的 Bundle。
 - **App 构建**：构建 Android 或 iOS Player 前，在 Build Settings 切到目标平台并等待编译完成。CI 中将 Unity 的 `-buildTarget` 和 Builder 的 `-target` 设为同一平台，例如 `-buildTarget Android -target Android -enableApp true`。平台不匹配、Player 构建失败或取消时，CLI 返回退出码 `1`。

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
 
@@ -14,18 +15,10 @@ namespace LiteQuark.Editor
         public void Execute(ProjectBuilder builder)
         {
             var outputPath = builder.GetAppOutputPath();
-            System.IO.Directory.CreateDirectory(outputPath);
+            Directory.CreateDirectory(outputPath);
 
             var outputName = builder.Target == BuildTarget.Android ? GetAndroidFileName(builder) : builder.GetIOSWorkspaceName();
-            var options = new BuildPlayerOptions
-            {
-                target = builder.Target,
-                targetGroup = BuildPipeline.GetBuildTargetGroup(builder.Target),
-                options = builder.AppConfig.Options,
-                locationPathName = $"{outputPath}/{outputName}",
-                scenes = builder.GetBuildSceneList()
-            };
-
+            var options = CreateBuildPlayerOptions(builder, $"{outputPath}/{outputName}");
             var report = BuildPipeline.BuildPlayer(options);
             if (report == null)
             {
@@ -37,6 +30,21 @@ namespace LiteQuark.Editor
             }
 
             AssetDatabase.Refresh();
+        }
+
+        internal static BuildPlayerOptions CreateBuildPlayerOptions(ProjectBuilder builder, string locationPathName)
+        {
+            var cachePath = builder.GetBundleCachePath();
+            var manifestPath = Path.Combine(cachePath, Path.GetFileName(cachePath) + ".manifest");
+            return new BuildPlayerOptions
+            {
+                target = builder.Target,
+                targetGroup = BuildPipeline.GetBuildTargetGroup(builder.Target),
+                options = builder.AppConfig.Options,
+                locationPathName = locationPathName,
+                scenes = builder.GetBuildSceneList(),
+                assetBundleManifestPath = File.Exists(manifestPath) ? manifestPath : null
+            };
         }
 
         private static string GetAndroidFileName(ProjectBuilder builder)

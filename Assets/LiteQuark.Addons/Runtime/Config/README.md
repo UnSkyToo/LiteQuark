@@ -6,7 +6,7 @@ ConfigSystem 属于 LiteQuark.Addons。`Lite > Config Tool` 将 Excel 导出为 
 
 1. 设置 Excel Folder；工具递归读取 `.xlsx` / `.xls`，忽略 `~$` 临时文件。以 `#` 开头的 Sheet 不导出。
 2. 设置 JSON Output、Code Output、Code Namespace 和 JSON Base Path。默认分别为 `Assets/StandaloneAssets/Configs`、`Assets/GamePlay/Config`、`GamePlay`、`Configs`。JSON Base Path 是生成代码使用的资源路径，须与 JSON 实际输出位置对应。
-3. Refresh 后选择 Excel 文件并导出。普通导出复用未变化工作簿的已有产物，补齐缺失的输出。所选工作簿有表校验失败时，下次普通导出会重试。强制导出重新输出所选文件。
+3. Refresh 后选择 Excel 文件并导出。普通导出复用未变化工作簿的已有产物，补齐缺失的输出。工作簿读取失败时保留上次的注册文件，恢复可读后重新导出。表校验失败时，下次普通导出会重试。强制导出重新输出所选文件。
 4. 每张成功导出的 Sheet 生成一个 JSON 和一个 `Data/<表名PascalCase>Data.cs`，其中包含数据类和带 `ParseList` 的 Table 类。`ConfigSystemGenerated.cs` 注册本轮成功的表，未勾选工作簿只纳入代码和 JSON 都已存在的表。
 
 设置保存在本机 EditorPrefs。Sheet 名及生成的类型名应全局唯一，字段名应能转换为有效且不冲突的 C# 属性名；不要依赖工具检查所有命名冲突。Sheet 删除或改名后需要处理旧输出。

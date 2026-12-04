@@ -19,5 +19,30 @@
         <type fullname="LiteBattle.Runtime.LiteCollisionManager" required="0">
             <method signature="System.Void .ctor()" />
         </type>
+        <!-- LitJson populates the battle database through its private setters. -->
+        <type fullname="LiteBattle.Runtime.LiteNexusDatabase" required="0">
+            <property name="UnitList" accessors="set" />
+            <property name="StateMap" accessors="set" />
+        </type>
+        <!-- LiteEntity.AttachModule passes the owning entity to the constructor. -->
+        <type fullname="LiteBattle.Runtime.LiteEntityMovementModule" required="0">
+            <method signature="System.Void .ctor(LiteBattle.Runtime.LiteEntity)" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteEntityDataModule" required="0">
+            <method signature="System.Void .ctor(LiteBattle.Runtime.LiteEntity)" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteEntityHandleModule" required="0">
+            <method signature="System.Void .ctor(LiteBattle.Runtime.LiteEntity)" />
+        </type>
+        <type fullname="LiteBattle.Runtime.LiteEntityBehaveModule" required="0">
+            <method signature="System.Void .ctor(LiteBattle.Runtime.LiteEntity)" />
+        </type>
+        <!-- UISystem.OpenUI creates these HUDs for a unit and for damage feedback. -->
+        <type fullname="LiteBattle.Runtime.UINameplateHUD" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
+        <type fullname="LiteBattle.Runtime.UIFloatText" required="0">
+            <method signature="System.Void .ctor()" />
+        </type>
     </assembly>
 </linker>

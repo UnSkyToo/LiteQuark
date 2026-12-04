@@ -80,6 +80,8 @@ UI、Audio、Effect、Network、Data、Config 属于 `LiteQuark.Addons`；安装
 
 单独构建资源可使用其他目标。`-copyToStreaming true` 会替换 `Assets/StreamingAssets/LiteQuark`，构建准备还可能修改项目设置。
 
+构建 App 时，Builder 会把同一目标平台、版本和 Debug/Release 目录下的 `BundleCache/BundleCache.manifest` 传给 Unity，让裁剪器识别 Bundle 引用的类型。分开构建资源和 App 时，请保留与所发布资源匹配的整个 `BundleCache` 目录。
+
 ## 通用路径与文件操作
 
 资源身份用 `AssetPath`。普通文件与目录操作用 `System.IO`；[PathUtils](Runtime/Utils/PathUtils.cs) 提供以下常用操作：

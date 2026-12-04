@@ -288,7 +288,6 @@ namespace LiteQuark.Editor
                 {
                     FullPath = filePath,
                     FileName = Path.GetFileName(filePath),
-                    IsChanged = _cache.IsFileChanged(filePath),
                     Selected = true,
                 };
 
@@ -304,7 +303,8 @@ namespace LiteQuark.Editor
 
                 try
                 {
-                    var dataSet = ExcelReader.ReadExcel(filePath);
+                    info.IsChanged = _cache.IsFileChanged(filePath);
+                    using var dataSet = ExcelReader.ReadExcel(filePath);
                     var sheetNames = new List<string>();
                     foreach (DataTable table in dataSet.Tables)
                     {
@@ -317,6 +317,7 @@ namespace LiteQuark.Editor
                 }
                 catch
                 {
+                    info.IsChanged = true;
                     info.SheetInfo = "(failed to read)";
                 }
 
@@ -343,17 +344,13 @@ namespace LiteQuark.Editor
                 var success = true;
                 foreach (var file in _excelFiles)
                 {
+                    // An unreadable workbook leaves its registrations unknown. Keep the last published list.
+                    var rebuild = file.Selected && (forceAll || _cache.IsFileChanged(file.FullPath));
+                    using var workbook = ExcelReader.ReadExcel(file.FullPath);
+                    var exported = false;
                     try
                     {
-                        var rebuild = file.Selected && (forceAll || _cache.IsFileChanged(file.FullPath));
-                        if (ProcessWorkbook(file, rebuild, registrations))
-                        {
-                            if (rebuild)
-                            {
-                                _cache.UpdateHash(file.FullPath);
-                            }
-                            continue;
-                        }
+                        exported = ProcessWorkbook(workbook, file, rebuild, registrations);
                     }
                     catch (Exception ex)
                     {
@@ -361,8 +358,15 @@ namespace LiteQuark.Editor
                         Debug.LogException(ex);
                     }
 
-                    _cache.RemoveHash(file.FullPath);
-                    success = false;
+                    if (!exported)
+                    {
+                        _cache.RemoveHash(file.FullPath);
+                        success = false;
+                    }
+                    else if (rebuild)
+                    {
+                        _cache.UpdateHash(file.FullPath);
+                    }
                 }
 
                 var regPath = Path.Combine(ConfigToolCache.CodeOutputFolder, "ConfigSystemGenerated.cs");
@@ -385,11 +389,10 @@ namespace LiteQuark.Editor
             }
         }
 
-        private bool ProcessWorkbook(ExcelFileInfo file, bool rebuild, List<TableRegistrationInfo> registrations)
+        private bool ProcessWorkbook(DataSet workbook, ExcelFileInfo file, bool rebuild, List<TableRegistrationInfo> registrations)
         {
             var success = true;
-            var dataSet = ExcelReader.ReadExcel(file.FullPath);
-            foreach (DataTable table in dataSet.Tables)
+            foreach (DataTable table in workbook.Tables)
             {
                 if (table.TableName.StartsWith("#") || table.Rows.Count < 3)
                 {
