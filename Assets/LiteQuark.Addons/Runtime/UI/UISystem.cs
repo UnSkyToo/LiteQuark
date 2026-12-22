@@ -111,12 +111,12 @@ namespace LiteQuark.Runtime
             }
         }
 
-        public UniTask<T> OpenUI<T>(UIConfig config, params object[] paramList) where T : BaseUI
+        public UniTask<T> OpenUI<T>(UIConfig config, params object[] paramList) where T : BaseUI, new()
         {
             return OpenUI<T>(config, CancellationToken.None, paramList);
         }
 
-        public UniTask<T> OpenUI<T>(UIConfig config, CancellationToken ct, params object[] paramList) where T : BaseUI
+        public UniTask<T> OpenUI<T>(UIConfig config, CancellationToken ct, params object[] paramList) where T : BaseUI, new()
         {
             if (_isClosing)
             {
@@ -131,7 +131,7 @@ namespace LiteQuark.Runtime
             return config.IsMutex ? OpenMutexUI<T>(config, ct, paramList) : OpenNewUI<T>(config, ct, paramList);
         }
 
-        private async UniTask<T> OpenMutexUI<T>(UIConfig config, CancellationToken ct, object[] paramList) where T : BaseUI
+        private async UniTask<T> OpenMutexUI<T>(UIConfig config, CancellationToken ct, object[] paramList) where T : BaseUI, new()
         {
             var type = typeof(T);
             if (_mutexOpens.TryGetValue(type, out var opening))
@@ -162,9 +162,9 @@ namespace LiteQuark.Runtime
             }
         }
 
-        private async UniTask<T> OpenNewUI<T>(UIConfig config, CancellationToken ct, object[] paramList) where T : BaseUI
+        private async UniTask<T> OpenNewUI<T>(UIConfig config, CancellationToken ct, object[] paramList) where T : BaseUI, new()
         {
-            var ui = Activator.CreateInstance<T>();
+            var ui = new T();
             ui.Config = config;
             ui.System = this;
             ui.State = UIState.Opening;

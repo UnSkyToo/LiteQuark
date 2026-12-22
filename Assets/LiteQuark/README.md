@@ -80,6 +80,10 @@ UI、Audio、Effect、Network、Data、Config 属于 `LiteQuark.Addons`；安装
 
 单独构建资源可使用其他目标。`-copyToStreaming true` 会替换 `Assets/StreamingAssets/LiteQuark`，构建准备还可能修改项目设置。
 
+实现 [IBuildCallback](Editor/Builder/Core/IBuildCallback.cs) 并提供公共无参构造函数，可接入构建流程。必需的准备工作放在 `PreProjectBuild` 或 `PreStepBuild`。回调创建或前置处理抛出异常时，Builder 报告失败并停止，不执行当前及后续步骤，CLI 返回 `1`。已经完成的步骤不会回滚。
+
+`PostStepBuild` 只在对应步骤成功后通知。目标校验和回调创建成功后，`PostProjectBuild` 会收到最终报告，包括前置处理或构建步骤失败的情况。后置通知中的异常会单独记录，不改变构建结果。
+
 构建 App 时，Builder 会把同一目标平台、版本和 Debug/Release 目录下的 `BundleCache/BundleCache.manifest` 传给 Unity，让裁剪器识别 Bundle 引用的类型。分开构建资源和 App 时，请保留与所发布资源匹配的整个 `BundleCache` 目录。
 
 ## 通用路径与文件操作

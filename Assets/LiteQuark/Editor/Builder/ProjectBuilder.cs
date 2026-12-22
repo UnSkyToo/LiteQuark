@@ -19,8 +19,6 @@ namespace LiteQuark.Editor
         public UnityEngine.AssetBundleManifest Manifest { get; set; }
         public AssetBundleBuild[] Builds { get; set; } = Array.Empty<AssetBundleBuild>();
 
-        private IBuildCallback[] _buildCallbacks = Array.Empty<IBuildCallback>();
-
         public ProjectBuilder()
         {
         }
@@ -31,7 +29,6 @@ namespace LiteQuark.Editor
             Collector = new ResCollector();
             Manifest = null;
             Builds = Array.Empty<AssetBundleBuild>();
-            _buildCallbacks = ProjectBuilderUtils.CreateBuildCallbackInstance();
 
             var stepList = GenerateBuildStep(buildConfig);
 
@@ -98,18 +95,26 @@ namespace LiteQuark.Editor
 
         private ProjectBuildReport Execute(IBuildStep[] stepList)
         {
-            var stopwatch = new Stopwatch();
-            stopwatch.Start();
+            var stopwatch = Stopwatch.StartNew();
 
             Log("Start build");
             var buildReport = new ProjectBuildReport();
             buildReport.StartTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
 
+            var callbacks = Array.Empty<IBuildCallback>();
             buildReport.ErrorInfo = ProjectBuilderUtils.GetAppTargetError(Target, AppConfig.Enable);
-            var passedPreflight = buildReport.ErrorInfo == null;
-            if (passedPreflight)
+            if (buildReport.ErrorInfo == null)
             {
-                buildReport.ErrorInfo = ExecuteSteps(stepList);
+                try
+                {
+                    callbacks = ProjectBuilderUtils.CreateBuildCallbacks();
+                    ExecuteSteps(stepList, callbacks);
+                }
+                catch (Exception ex)
+                {
+                    buildReport.ErrorInfo = ex.Message;
+                    LogError(ex.ToString());
+                }
             }
             else
             {
@@ -125,101 +130,56 @@ namespace LiteQuark.Editor
             buildReport.OutputAppPath = GetAppOutputPath();
             buildReport.EndTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
 
-            if (passedPreflight)
-            {
-                PostProjectCallback(buildReport);
-            }
+            InvokeCallbacks(callbacks, nameof(IBuildCallback.PostProjectBuild),
+                callback => callback.PostProjectBuild(BuildConfig, buildReport), required: false);
             return buildReport;
         }
 
-        private string ExecuteSteps(IBuildStep[] stepList)
+        private void ExecuteSteps(IBuildStep[] stepList, IBuildCallback[] callbacks)
         {
             PlayerSettings.bundleVersion = Version;
-
-            PreProjectCallback();
+            InvokeCallbacks(callbacks, nameof(IBuildCallback.PreProjectBuild),
+                callback => callback.PreProjectBuild(BuildConfig), required: true);
 
             foreach (var step in stepList)
             {
-                var sw = new Stopwatch();
-                sw.Start();
+                var sw = Stopwatch.StartNew();
                 Log($"<{step.Name}> start.");
-                string error = null;
                 try
                 {
-                    PreStepCallback(step.GetType(), step.Name);
+                    InvokeCallbacks(callbacks, nameof(IBuildCallback.PreStepBuild),
+                        callback => callback.PreStepBuild(BuildConfig, step.GetType(), step.Name), required: true);
                     step.Execute(this);
-                    PostStepCallback(step.GetType(), step.Name);
                 }
                 catch (Exception ex)
                 {
-                    error = $"{step.Name} error{Environment.NewLine}{ex.Message}";
-                    LogError(error);
+                    throw new InvalidOperationException($"{step.Name} error{Environment.NewLine}{ex.Message}", ex);
                 }
 
+                InvokeCallbacks(callbacks, nameof(IBuildCallback.PostStepBuild),
+                    callback => callback.PostStepBuild(BuildConfig, step.GetType(), step.Name), required: false);
                 sw.Stop();
-                Log($"<{step.Name}> over. status: {(error == null ? "success" : "failed")} with {sw.ElapsedMilliseconds / 1000f}s.");
-                if (error != null) return error;
-            }
-            return null;
-        }
-
-        private void PreProjectCallback()
-        {
-            try
-            {
-                foreach (var callback in _buildCallbacks)
-                {
-                    callback?.PreProjectBuild(BuildConfig);
-                }
-            }
-            catch (Exception ex)
-            {
-                LogError(ex.Message);
+                Log($"<{step.Name}> over. status: success with {sw.ElapsedMilliseconds / 1000f}s.");
             }
         }
 
-        private void PostProjectCallback(ProjectBuildReport report)
+        private void InvokeCallbacks(IBuildCallback[] callbacks, string phase, Action<IBuildCallback> invoke, bool required)
         {
-            try
+            foreach (var callback in callbacks)
             {
-                foreach (var callback in _buildCallbacks)
+                try
                 {
-                    callback?.PostProjectBuild(BuildConfig, report);
+                    invoke(callback);
                 }
-            }
-            catch (Exception ex)
-            {
-                LogError(ex.Message);
-            }
-        }
-
-        private void PreStepCallback(Type stepType, string stepName)
-        {
-            try
-            {
-                foreach (var callback in _buildCallbacks)
+                catch (Exception ex)
                 {
-                    callback?.PreStepBuild(BuildConfig, stepType, stepName);
+                    var name = $"{callback.GetType().FullName}.{phase}";
+                    if (required)
+                    {
+                        throw new InvalidOperationException($"{name} failed: {ex.Message}", ex);
+                    }
+                    LogError($"{name} failed: {ex}");
                 }
-            }
-            catch (Exception ex)
-            {
-                LogError(ex.Message);
-            }
-        }
-
-        private void PostStepCallback(Type stepType, string stepName)
-        {
-            try
-            {
-                foreach (var callback in _buildCallbacks)
-                {
-                    callback?.PostStepBuild(BuildConfig, stepType, stepName);
-                }
-            }
-            catch (Exception ex)
-            {
-                LogError(ex.Message);
             }
         }
 

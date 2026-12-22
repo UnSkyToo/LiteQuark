@@ -22,7 +22,8 @@ namespace LiteQuark.Editor
             {
                 Run("collector/incremental-publish", IncrementalPublishValidation.Validate,
                     "Cannot mark assets and scenes in one AssetBundle", "BuildAssetBundles returned no manifest",
-                    "DryRunBuild cannot publish bundle files", "App builds support Android and iOS", "App build requested Android");
+                    "DryRunBuild cannot publish bundle files", "App builds support Android and iOS", "App build requested Android",
+                    "Validation PreProjectBuild failure", "Validation PreStepBuild failure");
                 Run("collector/bundle-graph", BundleGraph);
                 Run("collector/cycles", Cycles, "发现循环依赖:");
                 Run("collector/flat-collision", FlatBuildCollision);
@@ -294,22 +295,18 @@ namespace LiteQuark.Editor
 
         private sealed class CollectorRuleBuildCallback : IBuildCallback
         {
-            internal ResCollectorSetting Setting;
-            internal string Folder;
-            internal bool AtProject;
-            internal int Changes;
-
             public CollectorRuleBuildCallback() { }
 
             public void PreProjectBuild(ProjectBuildConfig config)
             {
                 RecordProjectCallback(config, null);
-                if (AtProject) ChangeRule();
+                if (config.CustomConfig.Data.GetValueOrDefault(nameof(PreProjectBuild)) is Action prepare) prepare();
             }
 
             public void PreStepBuild(ProjectBuildConfig config, Type stepType, string stepName)
             {
-                if (!AtProject && stepType == typeof(ResCollectInfoStep)) ChangeRule();
+                if (stepType == typeof(ResCollectInfoStep) &&
+                    config.CustomConfig.Data.GetValueOrDefault(nameof(PreStepBuild)) is Action prepare) prepare();
             }
 
             public void PostStepBuild(ProjectBuildConfig config, Type stepType, string stepName) { }
@@ -322,14 +319,6 @@ namespace LiteQuark.Editor
                     calls.Add(report);
                 }
             }
-
-            private void ChangeRule()
-            {
-                // 自动发现的未配置实例不影响其他构建验证。
-                if (Setting == null) return;
-                Setting.SetIgnorePath(Folder, true);
-                Changes++;
-            }
         }
 
         private static void CollectionRuleTiming(ResCollectorSetting setting)
@@ -339,23 +328,26 @@ namespace LiteQuark.Editor
             Node(sourcePath);
             var mergedBundle = AssetPath.NormalizeBundlePath(AssetPath.ToRootRelativePath(Root + "/Grouping/Merged")) + LiteConst.BundleFileExt;
             var individualBundle = AssetPath.NormalizeBundlePath(AssetPath.ToRootRelativePath(folder)) + LiteConst.BundleFileExt;
-            foreach (var atProject in new[] { true, false })
+            foreach (var stage in new[] { nameof(IBuildCallback.PreProjectBuild), nameof(IBuildCallback.PreStepBuild) })
             {
                 setting.IgnorePathList.Clear();
                 var collector = new ResCollector();
-                var callback = new CollectorRuleBuildCallback { Setting = setting, Folder = folder, AtProject = atProject };
+                var changes = 0;
                 var builder = new ProjectBuilder();
                 var config = new ProjectBuildConfig(ValidationEnvironment.BundleTarget, PlayerSettings.bundleVersion,
                     new ResBuildConfig { HashMode = false, FlatMode = false, CopyToStreamingAssets = false },
                     new AppBuildConfig { Enable = false }, null);
+                config.CustomConfig.Data[stage] = (Action)(() =>
+                {
+                    setting.SetIgnorePath(folder, true);
+                    changes++;
+                });
                 typeof(ProjectBuilder).GetProperty("BuildConfig").SetValue(builder, config);
                 typeof(ProjectBuilder).GetProperty("Collector").SetValue(builder, collector);
-                typeof(ProjectBuilder).GetField("_buildCallbacks", Private).SetValue(builder, new IBuildCallback[] { callback });
                 // 执行真实构建回调和收集步骤，不执行项目设置、文件清理或发布步骤。
                 var report = (ProjectBuildReport)Call(builder, "Execute", new[] { typeof(IBuildStep[]) },
                     (object)new IBuildStep[] { new ResCollectInfoStep() });
-                var stage = atProject ? "PreProjectBuild" : "PreStepBuild";
-                Check(report.IsSuccess && callback.Changes == 1 &&
+                Check(report.IsSuccess && changes == 1 &&
                     builder.Builds.Single(build => build.assetNames.Contains(sourcePath)).assetBundleName == mergedBundle,
                     stage + " changes rules after Collector construction and affects the actual build mapping.");
 

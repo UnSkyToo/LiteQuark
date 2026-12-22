@@ -37,12 +37,5 @@
         <type fullname="LiteBattle.Runtime.LiteEntityBehaveModule" required="0">
             <method signature="System.Void .ctor(LiteBattle.Runtime.LiteEntity)" />
         </type>
-        <!-- UISystem.OpenUI creates these HUDs for a unit and for damage feedback. -->
-        <type fullname="LiteBattle.Runtime.UINameplateHUD" required="0">
-            <method signature="System.Void .ctor()" />
-        </type>
-        <type fullname="LiteBattle.Runtime.UIFloatText" required="0">
-            <method signature="System.Void .ctor()" />
-        </type>
     </assembly>
 </linker>

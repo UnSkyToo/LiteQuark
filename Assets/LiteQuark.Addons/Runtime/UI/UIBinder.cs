@@ -128,7 +128,8 @@ namespace LiteQuark.Runtime
         }
     }
 
-    public abstract class UIBaseAttribute : Attribute
+    // 让 UnityLinker 保留由 UIBinder 通过反射访问的字段和点击方法。
+    public abstract class UIBaseAttribute : UnityEngine.Scripting.PreserveAttribute
     {
         public string Path { get; }
 

@@ -49,6 +49,11 @@ namespace LiteQuark.Editor
                 var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 go.name = "validation_" + name;
                 go.GetComponent<Renderer>().sharedMaterial = material;
+                if (name == "a" && suites.Contains("addons"))
+                {
+                    var button = new GameObject("Accept", typeof(RectTransform), typeof(UnityEngine.UI.Button));
+                    button.transform.SetParent(go.transform, false);
+                }
                 PrefabUtility.SaveAsPrefabAsset(go, Fixture + "/" + name + ".prefab");
                 UnityEngine.Object.DestroyImmediate(go);
             }

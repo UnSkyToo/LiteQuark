@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -74,6 +75,21 @@ namespace LiteQuark.Editor
                 File.WriteAllText(marker, "previous copy");
                 File.WriteAllText(Source + "/Items/entry.txt", "B");
                 AssetDatabase.Refresh();
+                foreach (var stage in new[] { nameof(IBuildCallback.PreProjectBuild), nameof(IBuildCallback.PreStepBuild) })
+                {
+                    projectCallbacks.Clear();
+                    var message = $"Validation {stage} failure";
+                    config.CustomConfig.Data[stage] = (Action)(() => throw new InvalidOperationException(message));
+                    var rejected = builder.Build(config);
+                    config.CustomConfig.Data.Remove(stage);
+                    Check(!rejected.IsSuccess && rejected.ErrorInfo.Contains(message) && builder.Builds.Length == 0,
+                        $"{stage} failure stops collection and reports the original error.");
+                    Check(projectCallbacks.Count == 2 && !projectCallbacks[0].HasValue && projectCallbacks[1].Equals(rejected) &&
+                        !string.IsNullOrEmpty(rejected.EndTime), $"PostProjectBuild receives the completed {stage} failure report once.");
+                    Check(File.ReadAllBytes(manifestPath).SequenceEqual(firstManifest) && File.Exists(Path.Combine(output, first)) &&
+                        File.ReadAllBytes(Path.Combine(Streaming, AppUtils.GetVersionFileName())).SequenceEqual(firstManifest) && File.Exists(marker),
+                        $"{stage} failure preserves the previous publication and StreamingAssets.");
+                }
                 config.ResConfig.Options |= BuildAssetBundleOptions.DryRunBuild;
                 foreach (var incremental in new[] { false, true })
                 {

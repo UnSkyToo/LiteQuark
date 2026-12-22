@@ -10,7 +10,7 @@ UISystem 创建并管理独立的 Canvas 根和子层，通过 `CanvasRoot` 访�
 
 ## 定义与打开
 
-界面逻辑继承 `BaseUI`，不是挂载到 prefab 的 MonoBehaviour：
+界面逻辑继承 `BaseUI`，由 `OpenUI<T>` 通过公共无参构造函数创建。泛型封装使用 `where T : BaseUI, new()`：
 
 ```csharp
 using LiteQuark.Runtime;
@@ -53,6 +53,20 @@ uiSystem.CloseUI(menu);
 世界坐标跟随类界面可实现 `ILateTick.LateTick(float deltaTime)`。游戏入口完成晚更新后，UISystem 将同一帧的 deltaTime 传给已打开且实现该接口的窗口。本轮晚更新开始前已完成打开的窗口即可参与，开始关闭的窗口立即停止接收。普通 `OnUpdate` 和打开、关闭队列仍在原有的 Update 阶段处理。
 
 调用方可能先于 UISystem 释放时，使用 `OpenUI<T>(config, ct, paramList)`，并在自身释放时取消对应的 `CancellationTokenSource`。系统在进入 `OnOpen` 前处理取消。如果调用方在回调中取消且 `OnOpen` 正常返回，`OpenUI` 仍交付该窗口，由调用方用 `CloseUI` 关闭。
+
+## 自动绑定
+
+`OpenUI<T>` 在 `OnOpen` 前按 prefab 根节点的相对路径绑定 `T` 自身声明的实例成员。`[UINode]` 用于 `Transform` 或 `GameObject` 字段，`[UIComponent]` 用于具体组件字段，`[UIClickEvent]` 将无参、返回 `void` 的方法绑定到 `Button.onClick`。这些特性会让 UnityLinker 保留标注的成员，包括私有方法。
+
+例如在 `MenuUI` 中绑定 `Buttons/Close` 节点上的 Button：
+
+```csharp
+[UIClickEvent("Buttons/Close")]
+private void CloseMenu()
+{
+    System.CloseUI(this);
+}
+```
 
 ## 层级与查找
 

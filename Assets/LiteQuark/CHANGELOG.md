@@ -8,6 +8,7 @@
 - **Launcher**：升级前备份场景和 Prefab，旧配置须手工转填到 **Release** 默认值和 **Development** 覆盖。将旧 `ILogic` 合并为 `IGameEntry`，把扩展系统及其参数填入 **System List**，恢复 UI 相机等场景引用。见 [Launcher 指南](README.md#release-默认值与-development-覆盖)。
 - **资源构建**：将旧 Resource 资源纳入 Bundle，从源资源重建 Bundle 和版本清单并配套部署；旧相对路径清单不能通过读入再导出迁移。旧 `AssetMode`／`BundleLocater` 改用 `BundleMode`：Editor 模式改用 `Simulate=0`，旧 `BuiltIn=0` 和 `Remote=1` 分别迁为 `1` 和 `2`。发布资源前关闭 `DryRunBuild`。增量构建成功后，`Res` 目录只包含本次版本清单及其引用的 Bundle。
 - **App 构建**：构建 Android 或 iOS Player 前，在 Build Settings 切到目标平台并等待编译完成。CI 中将 Unity 的 `-buildTarget` 和 Builder 的 `-target` 设为同一平台，例如 `-buildTarget Android -target Android -enableApp true`。平台不匹配、Player 构建失败或取消时，CLI 返回退出码 `1`。
+- **构建回调**：`IBuildCallback` 创建、`PreProjectBuild` 或 `PreStepBuild` 抛出异常会中止构建，CLI 返回 `1`。允许失败的准备工作请在回调内部处理异常。
 - **资源加载**：统一使用 Handle，`await handle` 后读取 `Result`，用完后 `Dispose()`。业务场景固定 Additive，换关时释放旧 `SceneHandle`，保留启动场景。见 [Asset 指南](Runtime/Asset/README.md)。
 - **生命周期**：场景中的 `LiteLauncher` 自动启动框架，自定义集成需移除对 `Startup(launcher)` 和 `Shutdown()` 的手动调用。业务重开使用 `LiteRuntime.Instance.Restart()`，仅在框架运行中受理。自定义系统实现 `UniTask<bool> Initialize(CancellationToken ct = default)` 和 `UniTask DisposeAsync()`。初始化失败也会触发清理，`DisposeAsync()` 需能释放部分初始化时已取得的资源。退出可能中断异步清理，必要数据应提前保存。
 - **帧更新与日志**：新增 `ILateTick`。首个传播到 `LiteLauncher` 的帧更新异常会停止框架的 `Tick` 和 `LateTick`，并保留原始异常堆栈。重新进入 Play 模式或重开应用可恢复运行。旧命名 Logger 和自定义日志后端改用 `LLog`。

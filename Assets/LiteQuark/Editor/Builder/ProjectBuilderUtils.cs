@@ -36,28 +36,26 @@ namespace LiteQuark.Editor
             AssetDatabase.Refresh();
         }
 
-        internal static IBuildCallback[] CreateBuildCallbackInstance()
+        internal static IBuildCallback[] CreateBuildCallbacks()
         {
-            try
+            var result = new List<IBuildCallback>();
+            foreach (var type in TypeCache.GetTypesDerivedFrom<IBuildCallback>())
             {
-                var result = new List<IBuildCallback>();
-                var typeList = TypeCache.GetTypesDerivedFrom<IBuildCallback>();
-
-                foreach (var type in typeList)
+                if (type.IsAbstract || type.ContainsGenericParameters)
                 {
-                    if (Activator.CreateInstance(type) is IBuildCallback instance)
-                    {
-                        result.Add(instance);
-                    }
+                    continue;
                 }
 
-                return result.ToArray();
+                try
+                {
+                    result.Add((IBuildCallback)Activator.CreateInstance(type));
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Cannot create build callback {type.FullName}: {ex.GetBaseException().Message}", ex);
+                }
             }
-            catch (Exception ex)
-            {
-                LEditorLog.Error(ex.Message);
-                return Array.Empty<IBuildCallback>();
-            }
+            return result.ToArray();
         }
 
         internal static ICustomBuildView CreateCustomBuildView()

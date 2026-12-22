@@ -18,6 +18,14 @@ namespace LiteQuark.Editor
             internal Action Updating;
             internal Action LateUpdating;
             internal Action Closing;
+            internal int Clicks;
+
+            [UINode("Accept")] internal GameObject AcceptNode = null;
+            [UIComponent("Accept")] internal UnityEngine.UI.Button AcceptButton = null;
+
+            [UIClickEvent("Accept")]
+            private void Accept() => Clicks++;
+
             internal void Listen(Action callback) => RegisterEvent<CloseEvent>(_ => callback());
             protected override void OnOpen(params object[] values) => Opening?.Invoke(this);
             protected override void OnUpdate(float deltaTime) => Updating?.Invoke();
@@ -48,6 +56,10 @@ namespace LiteQuark.Editor
                 await DriveAssetsUntil(() => second.Status.IsCompleted(), "Shared UI handoff");
                 var window = await second;
                 Check(window.Go != null && opens == 1, "Independent open on the same prefab survives.");
+                Check(window.AcceptButton != null && window.AcceptButton.gameObject == window.AcceptNode,
+                    "UINode and UIComponent bind to the same button on the opened window.");
+                window.AcceptButton.onClick.Invoke();
+                Check(window.Clicks == 1, "OpenUI binds the private UIClickEvent method to the prefab button exactly once.");
                 using var handoff = new CancellationTokenSource();
                 var closes = 0;
                 ProbeUI.Opening = opened =>
