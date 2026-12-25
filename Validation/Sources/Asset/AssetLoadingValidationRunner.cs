@@ -18,6 +18,8 @@ namespace LiteQuark.Editor
         private const string RelativeRoot = "__pathvalidation20261022";
         private const string Fixture = "Assets/StandaloneAssets/" + RelativeRoot;
         private const string Outside = "Assets/__pathvalidation20261022outside/Shared.txt";
+        private const string Referenced = "Assets/__pathvalidation20261022outside/Referenced.txt";
+        private const string Owner = RelativeRoot + "/Owner.asset";
         private const string TextA = RelativeRoot + "/Text/A/Same.txt";
         private const string TextB = RelativeRoot + "/Text/B/Same.txt";
         private const string PackagesTextPath = "packages/demo/__PackagesContractProbe20261023.txt";
@@ -112,7 +114,11 @@ namespace LiteQuark.Editor
             }
             File.WriteAllText(ProjectPath(ProbePath), ProbeContent);
             File.WriteAllText(Outside, "outside-root");
+            File.WriteAllText(Referenced, "referenced");
             AssetDatabase.Refresh();
+            var owner = ScriptableObject.CreateInstance<CollectorValidationAsset>();
+            owner.References = new UnityEngine.Object[] { AssetDatabase.LoadAssetAtPath<TextAsset>(Referenced) };
+            AssetDatabase.CreateAsset(owner, ProjectPath(Owner));
             foreach (var pair in new[] { (SceneA, "marker-A"), (SceneB, "marker-B"), (SceneC, "marker-C") })
             {
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -170,6 +176,18 @@ namespace LiteQuark.Editor
             foreach (var simulate in new[] { false, true })
             {
                 var env = await New(simulate);
+                if (simulate)
+                {
+                    var owner = env.Asset<CollectorValidationAsset>(Owner);
+                    await DriveAssetsUntil(() => owner.IsDone, "Simulated asset with an external reference");
+                    Check(owner.Result.References.Single() is TextAsset text && text.text == "referenced" &&
+                        env.Assets.HasAsset(Referenced) && env.Assets.GetVisitorInfo().BundleVisitors.Length == 1,
+                        "Simulation resolves the source reference and indexes the external asset without loading its Bundle.");
+                    var referenced = env.Asset<TextAsset>(Referenced);
+                    await DriveAssetsUntil(() => referenced.IsDone, "Explicit external asset request");
+                    Check(referenced.Result == owner.Result.References.Single() && env.Assets.GetVisitorInfo().BundleVisitors.Length == 2,
+                        "An explicit request for the external asset opens its own simulated Bundle.");
+                }
                 var first = env.Asset<TextAsset>(TextA);
                 var alias = env.Asset<TextAsset>(ProjectPath(TextA).ToUpperInvariant());
                 var other = env.Asset<TextAsset>(TextB);

@@ -21,7 +21,7 @@ namespace LiteQuark.Runtime
                 NotifyCompleted(AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(_sceneKey, "Scene path is already in use")));
                 return;
             }
-            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Scene, _sceneKey, _assetType, _bundleLease.BundlePath);
+            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Scene, this, _sceneKey, _assetType, _bundleLease.BundlePath);
 
             try
             {
@@ -56,7 +56,7 @@ namespace LiteQuark.Runtime
                 error ??= new AssetError(_sceneKey, "Scene load returned no valid scene");
             }
 
-            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Scene, _sceneKey, _assetType, _bundleLease.BundlePath, isLoaded, errorMessage: isLoaded ? null : "Scene load failed");
+            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Scene, this, isLoaded, errorMessage: isLoaded ? "" : "Scene load failed");
 
             var result = isLoaded
                 ? AssetLoadResult<IAssetLease<Scene?>>.Success(AcquireLease())

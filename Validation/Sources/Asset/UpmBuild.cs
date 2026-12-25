@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using LiteQuark.Runtime;
 using UnityEditor;
 using UnityEngine;
@@ -35,12 +33,9 @@ namespace LiteQuark.Editor
             EditorUtility.SetDirty(material);
             AssetDatabase.SaveAssets();
             Check(AssetDatabase.GetDependencies(MaterialPath).Contains(PackageAsset), "GetDependencies reports the referenced package texture as Packages/... .");
-            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var collector = new ResCollector(Array.Empty<string>());
-            typeof(ResCollector).GetMethod("CollectBundleInfo", flags).Invoke(collector, new object[] { Fixture });
-            var collected = ((Dictionary<string, BundleInfo>)typeof(ResCollector).GetField("_bundleInfoCache", flags).GetValue(collector)).Values.ToArray();
-            Check(collected.Length == 1 && collected[0].AssetList.Length == 1 &&
-                !collected.SelectMany(b => b.AssetList).Any(p => p.StartsWith("packages/", StringComparison.OrdinalIgnoreCase)),
+            var (bundles, sourcePaths) = ResCollector.Collect();
+            Check(bundles.Single(b => b.AssetList.Contains(AssetPath.Resolve(MaterialPath))).AssetList.Length == 1 &&
+                !sourcePaths.Values.Any(p => p.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)),
                 "Current collector explicitly records the material but filters the package dependency out of its own AssetList.");
             ProbeBundles(texture.width, texture.height);
             ProbeManifest();

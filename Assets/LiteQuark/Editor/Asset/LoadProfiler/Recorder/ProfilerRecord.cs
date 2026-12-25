@@ -1,58 +1,53 @@
 using System;
+using System.Collections.Generic;
 using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
-    /// <summary>
-    /// 资源加载记录
-    /// </summary>
+    /// <summary>一次实际加载或缓存访问，完成后由历史记录和所有等待它的会话共享。</summary>
     internal sealed class ProfilerRecord
     {
-        public long RecordId { get; internal set; }
-        public string AssetPath { get; internal set; }
-        public Type AssetType { get; internal set; }
-        public string BundlePath { get; internal set; }
-        public AssetLoadEventSource Source { get; internal set; }
-        public AssetLoadEventType Type { get; internal set; }
-        public long StartTimestamp { get; internal set; }
-        public long EndTimestamp { get; internal set; }
-        public float Duration => EndTimestamp > 0 ? EndTimestamp - StartTimestamp : 0;
-        public long Size { get; internal set; }
-        public bool IsSuccess { get; internal set; }
-        public string ErrorMessage { get; internal set; }
-        public string[] Dependencies { get; internal set; }
-        public long SessionId { get; internal set; }
-
-        public ProfilerRecord()
-        {
-            Reset();
-        }
-
-        public void Reset()
-        {
-            RecordId = 0;
-            AssetPath = string.Empty;
-            AssetType = null;
-            BundlePath = string.Empty;
-            Source = AssetLoadEventSource.Unknown;
-            Type = AssetLoadEventType.Bundle;
-            StartTimestamp = 0;
-            EndTimestamp = 0;
-            Size = 0;
-            IsSuccess = false;
-            ErrorMessage = string.Empty;
-            Dependencies = Array.Empty<string>();
-            SessionId = 0;
-        }
-
-        /// <summary>
-        /// 获取显示路径（Bundle 类型返回 BundlePath，其他返回 AssetPath）
-        /// </summary>
+        public long RecordId { get; }
+        public string AssetPath { get; }
+        public Type AssetType { get; }
+        public string BundlePath { get; }
+        public AssetLoadEventSource Source { get; }
+        public AssetLoadEventType Type { get; }
+        public long StartTimestamp { get; }
+        public long EndTimestamp { get; private set; }
+        public float Duration => EndTimestamp - StartTimestamp;
+        public long Size { get; private set; }
+        public bool IsSuccess { get; private set; }
+        public string ErrorMessage { get; private set; }
         public string DisplayPath => Type == AssetLoadEventType.Bundle ? BundlePath : AssetPath;
 
-        public override string ToString()
+        // 清单中的声明与这轮实际等待的操作分开记录。命中缓存时只保留声明。
+        public string[] Dependencies { get; }
+        public IReadOnlyList<long> DependencyRecordIds => _dependencyRecordIds ?? (IReadOnlyList<long>)Array.Empty<long>();
+        private List<long> _dependencyRecordIds;
+
+        public ProfilerRecord(AssetLoadEventArgs args, long id, long timestamp)
         {
-            return $"[{Type}] {DisplayPath} ({Duration:F1}ms, {Source})";
+            RecordId = id;
+            AssetPath = args.AssetPath;
+            AssetType = args.AssetType;
+            BundlePath = args.BundlePath;
+            Type = args.TargetType;
+            var remote = Type == AssetLoadEventType.Bundle && LiteRuntime.Setting?.Asset?.BundleMode == BundleLoadMode.Remote;
+            Source = args.IsCached ? AssetLoadEventSource.Cached :
+                remote ? AssetLoadEventSource.Remote : AssetLoadEventSource.Local;
+            Dependencies = args.Dependencies;
+            StartTimestamp = timestamp;
+        }
+
+        internal void AddDependency(long id) => (_dependencyRecordIds ??= new List<long>()).Add(id);
+
+        internal void Complete(AssetLoadEventArgs args, long timestamp)
+        {
+            EndTimestamp = timestamp;
+            IsSuccess = args.IsSuccess;
+            Size = args.FileSize;
+            ErrorMessage = args.ErrorMessage;
         }
     }
 }

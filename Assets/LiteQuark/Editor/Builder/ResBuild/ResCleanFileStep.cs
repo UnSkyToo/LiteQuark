@@ -11,7 +11,6 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
-            builder.ResConfig.ValidatePublishOptions();
             PathUtils.DeleteDirectory(builder.GetBundleCachePath());
         }
     }

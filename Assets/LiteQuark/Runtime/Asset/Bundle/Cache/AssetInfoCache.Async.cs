@@ -15,9 +15,9 @@ namespace LiteQuark.Runtime
 
             if (IsLoaded)
             {
+                AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Asset, this, _assetPath, _assetType, _cache.BundlePath, isCached: true);
                 var success = lease.TryBindAsset(Asset);
-                AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Asset, _assetPath, _assetType, _cache.BundlePath, isCached: true);
-                AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Asset, _assetPath, _assetType, _cache.BundlePath, success, errorMessage: success ? null : "Asset type mismatch", isCached: true);
+                AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Asset, this, success, errorMessage: success ? "" : "Asset type mismatch");
                 if (!success)
                 {
                     lease.Dispose();
@@ -48,8 +48,7 @@ namespace LiteQuark.Runtime
             }
 
             Stage = AssetCacheStage.Loading;
-
-            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Asset, _assetPath, _assetType, _cache.BundlePath);
+            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Asset, this, _assetPath, _assetType, _cache.BundlePath);
 
             try
             {
@@ -85,7 +84,7 @@ namespace LiteQuark.Runtime
             var callbacks = new System.Collections.Generic.List<Action<AssetLoadResult<UnityEngine.Object>>>(_assetLoaderCallbackList);
             _assetLoaderCallbackList.Clear();
 
-            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Asset, _assetPath, _assetType, _cache.BundlePath, isLoaded, errorMessage: isLoaded ? null : "Asset load failed");
+            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Asset, this, isLoaded, errorMessage: isLoaded ? "" : "Asset load failed");
 
             foreach (var loader in callbacks)
             {

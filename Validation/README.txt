@@ -29,11 +29,15 @@ Validation — LiteQuark 隔离验证
 
   paths      宿主路径与 URI、过滤复制和文件改名。
   manifest   资源身份、依赖 ID、重复导出与 Hash/Flat 文件名。
-  collector  收集、分包冲突、增量发布与失败保留、Viewer 数据、Play Mode 快照和真实 UPM 依赖构建。
+  collector  根外资源收集、分包排序与编号、分包冲突、模拟索引、构建回调与 DryRunBuild 校验时机、原生直接依赖与发布环检查、增量发布与失败保留、
+             裁剪清单被占用时的发布失败与恢复、清理前保留旧 App 输出、无资源时的 App 构建参数、Viewer 手动刷新、Play Mode 快照和真实 UPM 依赖构建。
   tasks      Core Play Mode 验证，包括任务、Timer、Action、Event、对象池、Launcher、日志和 Runtime 生命周期。
              包含 Demo 退出 Play Mode 和 Launcher 同帧分发 Tick、LateTick 的验证。
   loading    寻址、后端选择、清单启动与取消、Remote 回环下载和原生场景限制。
-  lifecycle  资源 Handle、依赖、缓存、场景所有权、关闭与重载，以及优先级和并发额度。
+  lifecycle  资源 Handle、多层共享依赖的进度、缓存、场景所有权、关闭与重载、优先级和并发额度。
+             Profiler 覆盖同路径并发与立即重试、共享读取与缓存计数、分支重试归属、时间线空会话、
+             活跃与历史会话、停录与清空、刷新选中、同一共享操作切换视图后的列表和详情耗时、缓存时间线分行、
+             跨区域设置导出及 BuiltIn 重启时的记录隔离。
   services   Data Provider、存储、HTTP 并发、重试、拦截器和文件传输。保留原 addons/... 场景 ID。
   addons     UI、Audio、Effect 和 Config，含真实 Bundle 下 UI 跨重启重开。
 

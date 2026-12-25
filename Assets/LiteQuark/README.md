@@ -82,9 +82,25 @@ UI、Audio、Effect、Network、Data、Config 属于 `LiteQuark.Addons`；安装
 
 实现 [IBuildCallback](Editor/Builder/Core/IBuildCallback.cs) 并提供公共无参构造函数，可接入构建流程。必需的准备工作放在 `PreProjectBuild` 或 `PreStepBuild`。回调创建或前置处理抛出异常时，Builder 报告失败并停止，不执行当前及后续步骤，CLI 返回 `1`。已经完成的步骤不会回滚。
 
+Builder 会在 `PreProjectBuild` 之前根据 `ResConfig.Enable`、`AppConfig.Enable`、`IncrementalBuild` 和 `CopyToStreamingAssets` 排定步骤。回调可以调整尚未使用的参数，最晚在对应步骤的 `PreStepBuild` 中完成。
+
+| 步骤 | 本次构建确定的参数 |
+| --- | --- |
+| `BuilderConfigureStep` | 已排定资源步骤时读取并校验 `ResConfig.Options`。开启 `DryRunBuild` 会在清理缓存和收集资源前中止构建。纯 App 构建跳过此校验 |
+| `ResCollectInfoStep` | 分包规则、`HashMode`、`FlatMode`，发布沿用收集时的命名规则 |
+| `ResCopyToStreamingAssetStep` | `CleanStreamingAssetsBeforeCopy` |
+
+后续回调再修改这些值时，本次构建沿用已经确定的结果。复用配置对象时，修改会保留到下次构建。
+
 `PostStepBuild` 只在对应步骤成功后通知。目标校验和回调创建成功后，`PostProjectBuild` 会收到最终报告，包括前置处理或构建步骤失败的情况。后置通知中的异常会单独记录，不改变构建结果。
 
 构建 App 时，Builder 会把同一目标平台、版本和 Debug/Release 目录下的 `BundleCache/BundleCache.manifest` 传给 Unity，让裁剪器识别 Bundle 引用的类型。分开构建资源和 App 时，请保留与所发布资源匹配的整个 `BundleCache` 目录。
+
+Builder 在改动缓存前创建与 `BundleCache` 同级的 `BundleCache.pending`，资源发布和本次启用的 StreamingAssets 复制均成功后才移除。若标记仍在，请重新构建资源，勿手动删除标记或单独转存未完成的缓存。
+
+若 `Res` 或 `Assets/StreamingAssets/LiteQuark` 中有当前版本的资源清单，标记未清除或缺少根清单时，App 构建会在清理旧输出前中止。两处均无对应资源清单时仍可单独构建 App，未完成的缓存不会传给 Unity。
+
+**BuiltIn** 打包前，请确保 StreamingAssets 中的清单和 Bundle 与本次使用的 `BundleCache` 来自同一次成功发布。关闭 `CopyToStreamingAssets` 会保留原有内置资源，同版本重建后也需手动同步。**Remote** 可将 `Res` 独立部署到 CDN，无需启用复制。
 
 ## 通用路径与文件操作
 

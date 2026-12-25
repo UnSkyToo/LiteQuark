@@ -9,6 +9,5 @@ namespace LiteQuark.Editor.BundleViewer
         public string Type { get; set; }
         public long Size { get; set; }
         public string Path { get; set; }
-        public string[] DependencyList { get; set; }
     }
 }

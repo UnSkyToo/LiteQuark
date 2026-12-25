@@ -49,6 +49,17 @@ namespace LiteQuark.Editor.LoadProfiler
             };
         }
 
+        public static Color GetStateColor(ProfilerSessionState state)
+        {
+            return state switch
+            {
+                ProfilerSessionState.Succeeded => SuccessColor,
+                ProfilerSessionState.Failed => ErrorColor,
+                ProfilerSessionState.Interrupted => SceneColor,
+                _ => SessionColor
+            };
+        }
+
         public static Color GetLoadSourceColor(AssetLoadEventSource source)
         {
             return source switch

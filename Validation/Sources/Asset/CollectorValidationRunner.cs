@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using LiteQuark.Editor.BundleViewer;
 using LiteQuark.Runtime;
 using UnityEditor;
+using UnityEditor.IMGUI.Controls;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
@@ -14,7 +16,6 @@ namespace LiteQuark.Editor
     {
         private const string Root = "Assets/StandaloneAssets/__CollectorReview20261022";
         private const string Outside = "Assets/__CollectorOutside20261022/Shared";
-        private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
         public static void Begin()
         {
@@ -23,10 +24,10 @@ namespace LiteQuark.Editor
                 Run("collector/incremental-publish", IncrementalPublishValidation.Validate,
                     "Cannot mark assets and scenes in one AssetBundle", "BuildAssetBundles returned no manifest",
                     "DryRunBuild cannot publish bundle files", "App builds support Android and iOS", "App build requested Android",
-                    "Validation PreProjectBuild failure", "Validation PreStepBuild failure");
+                    "Validation PreProjectBuild failure", "Validation ResCollectInfoStep failure", "Validation copy failure");
                 Run("collector/bundle-graph", BundleGraph);
-                Run("collector/cycles", Cycles, "发现循环依赖:");
-                Run("collector/flat-collision", FlatBuildCollision);
+                Run("collector/cycles", IncrementalPublishValidation.ValidateCycles, "发现循环依赖:");
+                Run("collector/flat-collision", FlatBuildCollision, "Bundle build path collision");
                 Run("collector/settings", ReadOnlySettings);
                 Run("collector/viewer", BundleViewerPaths);
                 Run("collector/upm-build", UpmBuild.Validate);
@@ -159,8 +160,6 @@ namespace LiteQuark.Editor
             }
         }
 
-        private static T Field<T>(object target, string name) => (T)target.GetType().GetField(name, Private).GetValue(target);
-        private static object Call(object target, string name, Type[] types, params object[] args) => target.GetType().GetMethod(name, Private, null, types, null).Invoke(target, args);
         private static CollectorValidationAsset Node(string path, params UnityEngine.Object[] references)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -177,83 +176,52 @@ namespace LiteQuark.Editor
             return asset;
         }
 
-        private static ResCollector Collect(string folder, ResCollectorSetting setting = null)
-        {
-            var collector = new ResCollector(setting?.IgnorePathList ?? new List<string>());
-            Call(collector, "CollectBundleInfo", new[] { typeof(string) }, folder);
-            return collector;
-        }
-        private static BundleInfo[] Bundles(ResCollector collector) => Field<Dictionary<string, BundleInfo>>(collector, "_bundleInfoCache").Values.ToArray();
-
         private static void BundleGraph()
         {
-            const string ignored = Root + "/Graph/A.v2/Child.v3";
-            const string first = ignored + "/MixedCase.asset";
+            const string first = Root + "/Graph/A.v2/Child.v3/MixedCase.asset";
             const string second = "Assets/StandaloneAssets/Assets/__CollectorReview20261022/Other.asset";
             const string dependency = Outside + "/Shared.asset";
-            var shared = Node(dependency);
-            Node(first, shared);
+            const string variantPath = Outside + "/Variant#01.asset";
+            const string texturePath = Outside + "/Textures~v2/Leaf.asset";
+            const string embeddedPath = Outside + "/#Source/Data/Bridge.asset";
+            const string excluded = Root + "/Graph/#Source/Unused.asset";
+            const string unrelated = Outside + "/Unused.asset";
+            const string hidden = Root + "/Graph/Source~/Hidden.txt";
+            var texture = Node(texturePath);
+            var shared = Node(dependency, texture);
+            var variant = Node(variantPath, shared);
+            var embedded = Node(embeddedPath, variant);
+            Node(first, embedded, shared);
             Node(second, shared);
-            var collector = new ResCollector(new[] { ignored });
-            var pack = collector.GetVersionPackInfo("graph", ValidationEnvironment.BundleTarget, false, false);
+            Node(excluded);
+            Node(unrelated);
+            Directory.CreateDirectory(Path.GetDirectoryName(hidden));
+            File.WriteAllText(hidden, "ignored");
+            var (pack, sourcePaths) = SimulatePackSource.CreateSnapshot();
             pack.Initialize();
             var a = pack.GetBundleInfoFromAssetPath(first);
             var b = pack.GetBundleInfoFromAssetPath(second);
             var material = pack.GetBundleInfoFromAssetPath(dependency);
-            Check(a.BundlePath.EndsWith("/a.v2.ab", StringComparison.Ordinal) && a != b,
-                "Ignored child joins its dotted parent while the other owner remains separate.");
+            var leaf = pack.GetBundleInfoFromAssetPath(texturePath);
+            Check(a.BundlePath.EndsWith("/a.v2/child.v3.ab", StringComparison.Ordinal) && a != b &&
+                !pack.HashMode && !pack.FlatMode && pack.BundleList.All(bundle => bundle.DependencyList.Length == 0),
+                "Simulation preserves dotted paths and individual bundles without predicting published dependencies.");
             Check(b.BundlePath == "assets/__collectorreview20261022.ab" && pack.GetBundleInfoFromAssetPath(AssetPath.ToRootRelativePath(second)) == b,
                 "An asset under a nested Assets directory retains its logical Bundle name and can be found using its stored path.");
-            Check(a.DependencyList.Contains(material.BundlePath) && b.DependencyList.Contains(material.BundlePath) &&
-                pack.BundleList.Count(bundle => bundle.AssetList.Contains(AssetPath.Resolve(dependency))) == 1,
-                "Both owners refer to the same indexed dependency.");
-            var builder = new ProjectBuilder();
-            typeof(ProjectBuilder).GetProperty("Collector").SetValue(builder, collector);
-            Call(new ResCollectInfoStep(), "CollectAssetBundleBuilds", new[] { typeof(ProjectBuilder), typeof(VersionPackInfo) }, builder, pack);
-            Check(builder.Builds.Single(build => build.assetBundleName == a.BundlePath).assetNames.Contains(first) &&
-                collector.GetAssetSourcePath(AssetPath.Resolve(first)) == first, "Build receives the actual mixed-case source path.");
-        }
-
-        private static void Cycles()
-        {
-            const string folder = Root + "/Cycle";
-            const string first = folder + "/A.asset";
-            const string second = folder + "/B.asset";
-            const string moved = folder + "/Child/B.asset";
-            var a = Node(first);
-            var b = Node(second, a);
-            Node(first, b);
-            var collector = new ResCollector(Array.Empty<string>());
-            try
-            {
-                var pack = collector.GetVersionPackInfo("cycle", ValidationEnvironment.BundleTarget, false, false);
-                pack.Initialize();
-                var owner = pack.GetBundleInfoFromAssetPath(first);
-                Check(owner == pack.GetBundleInfoFromAssetPath(second) && !owner.DependencyList.Contains(owner.BundlePath),
-                    "Two mutually referencing assets in one Bundle produce no self dependency.");
-                Directory.CreateDirectory(Path.GetDirectoryName(moved));
-                AssetDatabase.Refresh();
-                Check(AssetDatabase.MoveAsset(second, moved) == string.Empty, "Move one node to another Bundle preserving its GUID.");
-                collector.CleanVersionPackInfo();
-                var rejected = false;
-                try { collector.GetVersionPackInfo("cycle", ValidationEnvironment.BundleTarget, false, false); }
-                catch (InvalidOperationException ex) when (ex.Message.Contains("发现循环依赖")) { rejected = true; }
-                Check(rejected, "Splitting the same graph across Bundles rejects its cycle.");
-                Node(first);
-                var fixedPack = collector.GetVersionPackInfo("cycle", ValidationEnvironment.BundleTarget, false, false);
-                fixedPack.Initialize();
-                var firstBundle = fixedPack.GetBundleInfoFromAssetPath(first);
-                var secondBundle = fixedPack.GetBundleInfoFromAssetPath(moved);
-                Check(!firstBundle.DependencyList.Contains(secondBundle.BundlePath) && secondBundle.DependencyList.Contains(firstBundle.BundlePath),
-                    "After the cycle is fixed, the same collector returns a manifest with only the remaining dependency between the two Bundles.");
-            }
-            finally { AssetDatabase.DeleteAsset(folder); }
+            Check(new[] { embeddedPath, excluded, unrelated, hidden }.All(path => !pack.TryGetBundleInfoByAssetKey(AssetPath.Resolve(path), out _)),
+                "Ignored directories and unreferenced siblings of external dependencies stay out of the index.");
+            Check(leaf != material && pack.GetBundleInfoFromAssetPath(variantPath) == material &&
+                material.AssetList.Length == 2 && pack.BundleList.Count(bundle => bundle.AssetList.Contains(AssetPath.Resolve(dependency))) == 1,
+                "Transitive and shared external assets are indexed once by directory, including a filename containing #.");
+            Check(sourcePaths[AssetPath.Resolve(first)] == first &&
+                sourcePaths[AssetPath.Resolve(texturePath)] == texturePath,
+                "Root and external asset keys retain their original source paths.");
         }
 
         private static void ReadOnlySettings()
         {
             const string defaultPath = "Assets/Editor/ResSetting.asset";
-            const string alternatePath = Root + "/AlternateSetting.asset";
+            var alternatePath = AssetDatabase.GenerateUniqueAssetPath("Assets/__CollectorAlternateSetting.asset");
             var saved = new Dictionary<string, byte[]>();
             var settings = AssetDatabase.FindAssets("t:ResCollectorSetting").Select(AssetDatabase.GUIDToAssetPath).ToArray();
             foreach (var path in settings)
@@ -266,23 +234,21 @@ namespace LiteQuark.Editor
                 foreach (var path in settings) Check(AssetDatabase.DeleteAsset(path), "Temporarily remove isolated settings asset: " + path);
                 var before = AssetDatabase.GetAllAssetPaths().OrderBy(path => path).ToArray();
                 Check(ResCollectorSetting.LoadSetting() == null, "Missing configuration is represented by null, without a transient settings object.");
-                var buildPack = new ResCollector().GetVersionPackInfo("default", ValidationEnvironment.BundleTarget, false, false);
+                var (bundles, sourcePaths) = ResCollector.Collect();
                 var simulate = SimulatePackSource.CreateSnapshot();
-                Check(buildPack.BundleList.Length == simulate.PackInfo.BundleList.Length && buildPack.BundleList.Length > 0,
-                    "Build and registered simulation collection both work with default rules and no settings asset.");
+                Check(bundles.Length > 0 && bundles.Select(b => b.BundlePath).SequenceEqual(simulate.PackInfo.BundleList.Select(b => b.BundlePath)) &&
+                    !ReferenceEquals(sourcePaths, simulate.AssetSourcePaths) && !ReferenceEquals(bundles[0], simulate.PackInfo.BundleList[0]),
+                    "Default collection and simulation use the same rules and return independent results.");
                 Check(before.SequenceEqual(AssetDatabase.GetAllAssetPaths().OrderBy(path => path)) &&
                     !File.Exists(defaultPath) && !File.Exists(defaultPath + ".meta") && ResCollectorSetting.LoadSetting() == null,
                     "Read-only settings lookup and both collection paths create no asset, meta or directory.");
 
                 var created = ResCollectorSetting.CreateSetting();
-                created.SetIgnorePath(Root + "/Grouping/Merged/Child", true);
-                EditorUtility.SetDirty(created);
-                AssetDatabase.SaveAssetIfDirty(created);
                 Check(File.Exists(defaultPath) && ReferenceEquals(created, ResCollectorSetting.LoadSetting()) &&
                     ReferenceEquals(created, ResCollectorSetting.CreateSetting()), "Explicit editing creates and reuses one persisted settings asset.");
                 Check(AssetDatabase.MoveAsset(defaultPath, alternatePath) == string.Empty, "Move settings to a non-default project path.");
                 Check(ReferenceEquals(created, ResCollectorSetting.LoadSetting()), "Read-only lookup still finds settings outside the default path.");
-                CollectionRuleTiming(created);
+                CollectionRuleTiming();
             }
             finally
             {
@@ -305,8 +271,7 @@ namespace LiteQuark.Editor
 
             public void PreStepBuild(ProjectBuildConfig config, Type stepType, string stepName)
             {
-                if (stepType == typeof(ResCollectInfoStep) &&
-                    config.CustomConfig.Data.GetValueOrDefault(nameof(PreStepBuild)) is Action prepare) prepare();
+                if (config.CustomConfig.Data.GetValueOrDefault(stepType.Name) is Action prepare) prepare();
             }
 
             public void PostStepBuild(ProjectBuildConfig config, Type stepType, string stepName) { }
@@ -321,154 +286,130 @@ namespace LiteQuark.Editor
             }
         }
 
-        private static void CollectionRuleTiming(ResCollectorSetting setting)
+        private static void CollectionRuleTiming()
         {
-            const string folder = Root + "/Grouping/Merged/Child";
-            const string sourcePath = folder + "/Other.asset";
-            Node(sourcePath);
-            var mergedBundle = AssetPath.NormalizeBundlePath(AssetPath.ToRootRelativePath(Root + "/Grouping/Merged")) + LiteConst.BundleFileExt;
-            var individualBundle = AssetPath.NormalizeBundlePath(AssetPath.ToRootRelativePath(folder)) + LiteConst.BundleFileExt;
-            foreach (var stage in new[] { nameof(IBuildCallback.PreProjectBuild), nameof(IBuildCallback.PreStepBuild) })
+            IncrementalPublishValidation.WithIsolatedSource((builder, config) =>
             {
-                setting.IgnorePathList.Clear();
-                var collector = new ResCollector();
-                var changes = 0;
-                var builder = new ProjectBuilder();
-                var config = new ProjectBuildConfig(ValidationEnvironment.BundleTarget, PlayerSettings.bundleVersion,
-                    new ResBuildConfig { HashMode = false, FlatMode = false, CopyToStreamingAssets = false },
-                    new AppBuildConfig { Enable = false }, null);
-                config.CustomConfig.Data[stage] = (Action)(() =>
+                const string folder = LiteConst.AssetRootPath + "/Grouping/Merged.v2/Child.v3";
+                const string sourcePath = folder + "/Other.txt";
+                const string parentPath = LiteConst.AssetRootPath + "/Grouping/Merged.v2/alpha.txt";
+                const string merged = "grouping/merged.v2.ab";
+                void SetGrouping(bool merge)
                 {
-                    setting.SetIgnorePath(folder, true);
-                    changes++;
-                });
-                typeof(ProjectBuilder).GetProperty("BuildConfig").SetValue(builder, config);
-                typeof(ProjectBuilder).GetProperty("Collector").SetValue(builder, collector);
-                // 执行真实构建回调和收集步骤，不执行项目设置、文件清理或发布步骤。
-                var report = (ProjectBuildReport)Call(builder, "Execute", new[] { typeof(IBuildStep[]) },
-                    (object)new IBuildStep[] { new ResCollectInfoStep() });
-                Check(report.IsSuccess && changes == 1 &&
-                    builder.Builds.Single(build => build.assetNames.Contains(sourcePath)).assetBundleName == mergedBundle,
-                    stage + " changes rules after Collector construction and affects the actual build mapping.");
+                    var setting = ResCollectorSetting.LoadSetting();
+                    setting.SetIgnorePath(folder, merge);
+                    EditorUtility.SetDirty(setting);
+                    AssetDatabase.SaveAssetIfDirty(setting);
+                }
 
-                var pack = collector.GetVersionPackInfo(config.Version, config.Target, false, false);
-                pack.Initialize();
-                setting.IgnorePathList.Clear();
-                Check(ReferenceEquals(pack, collector.GetVersionPackInfo(config.Version, config.Target, false, false)) &&
-                    pack.GetBundleInfoFromAssetPath(sourcePath).BundlePath == mergedBundle,
-                    "Configuration changes do not alter the cached manifest after " + stage + ".");
-                collector.CleanVersionPackInfo();
-                var refreshed = collector.GetVersionPackInfo(config.Version, config.Target, false, false);
-                refreshed.Initialize();
-                Check(!ReferenceEquals(pack, refreshed) && refreshed.GetBundleInfoFromAssetPath(sourcePath).BundlePath == individualBundle &&
-                    pack.GetBundleInfoFromAssetPath(sourcePath).BundlePath == mergedBundle,
-                    "After cleanup, default collection refreshes the rules without changing the previous manifest.");
-            }
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(sourcePath, "grouping");
+                File.WriteAllText(parentPath, "parent");
+                AssetDatabase.Refresh();
+                config.ResConfig.CopyToStreamingAssets = false;
+                foreach (var stage in new[] { nameof(IBuildCallback.PreProjectBuild), nameof(ResCollectInfoStep) })
+                {
+                    config.CustomConfig.Data[stage] = (Action)(() => SetGrouping(true));
+                    var report = builder.Build(config);
+                    config.CustomConfig.Data.Remove(stage);
+                    // The child is scanned first, but the parent's normalized asset key sorts first.
+                    Check(report.IsSuccess && builder.Builds.Single().assetNames.SequenceEqual(new[] { parentPath, sourcePath }) &&
+                        builder.Builds.Single().assetBundleName == merged,
+                        $"{stage} merges the child and sorts by asset key while preserving source casing. {report.ErrorInfo}");
 
-            var rules = new List<string> { folder };
-            var explicitCollector = new ResCollector(rules);
-            rules.Clear();
-            setting.SetIgnorePath(Root + "/Grouping/Merged", true);
-            var explicitPack = explicitCollector.GetVersionPackInfo("explicit", ValidationEnvironment.BundleTarget, false, false);
-            explicitPack.Initialize();
-            Check(explicitPack.GetBundleInfoFromAssetPath(sourcePath).BundlePath == mergedBundle,
-                "Explicit rules are copied on construction and ignore later input and project configuration changes.");
-            explicitCollector.CleanVersionPackInfo();
-            var explicitRefresh = explicitCollector.GetVersionPackInfo("explicit-next", ValidationEnvironment.BundleTarget, false, false);
-            explicitRefresh.Initialize();
-            Check(!ReferenceEquals(explicitPack, explicitRefresh) && explicitRefresh.GetBundleInfoFromAssetPath(sourcePath).BundlePath == mergedBundle,
-                "Cleaning an explicitly configured Collector preserves its supplied rules.");
+                    SetGrouping(false);
+                    var refreshed = ResCollector.Collect();
+                    Check(refreshed.Bundles.Select(b => (b.BundleID, b.BundlePath)).SequenceEqual(new[]
+                        { (1, merged), (2, "grouping/merged.v2/child.v3.ab") }) &&
+                        builder.PackInfo.BundleList.Single().BundlePath == merged,
+                        "New collection numbers the split bundles in logical path order and preserves the completed build.");
+                }
+            });
         }
 
         private static void FlatBuildCollision()
         {
-            var folder = Root + "/FlatCollision";
-            var first = folder + "/a/b_c/First.asset";
-            var second = folder + "/a_b/c/Second.asset";
-            Node(first); Node(second);
-            var collector = Collect(folder);
-            var bundles = Bundles(collector);
-            Check(bundles.Length == 2 && bundles.Select(b => b.BundlePath).Distinct().Count() == 2, "Actual collector keeps the two logical Bundles separate.");
-            var builder = new ProjectBuilder();
-            typeof(ProjectBuilder).GetProperty("Collector").SetValue(builder, collector);
-            foreach (var hash in new[] { false, true })
+            IncrementalPublishValidation.WithIsolatedSource((builder, config) =>
             {
-                var normal = new VersionPackInfo("collision", "windows", hash, false, bundles);
-                Call(new ResCollectInfoStep(), "CollectAssetBundleBuilds", new[] { typeof(ProjectBuilder), typeof(VersionPackInfo) }, builder, normal);
-                Check(builder.Builds.Length == 2 && builder.Builds.Select(b => b.assetBundleName).Distinct().Count() == 2, "Non-FlatMode retains distinct build paths, HashMode=" + hash);
-                Check(builder.Builds.SelectMany(b => b.assetNames).OrderBy(p => p).SequenceEqual(new[] { first, second }.OrderBy(p => p)), "Normal build source mapping retains both real source paths.");
-                var flat = new VersionPackInfo("collision", "windows", hash, true, bundles);
-                var target = flat.GetBundleFileBuildPath(bundles[0]);
-                Check(target == flat.GetBundleFileBuildPath(bundles[1]), "Golden collision fixture maps both logical names to one physical name.");
-                Exception error = null;
-                try { Call(new ResCollectInfoStep(), "CollectAssetBundleBuilds", new[] { typeof(ProjectBuilder), typeof(VersionPackInfo) }, builder, flat); }
-                catch (TargetInvocationException ex) { error = ex.InnerException; }
-                Check(error is InvalidOperationException && error.Message.Contains("Bundle build path collision") &&
-                    error.Message.Contains(bundles[0].BundlePath) && error.Message.Contains(bundles[1].BundlePath) && error.Message.Contains(target),
-                    "Flat collision reports both logical names and the physical output even with HashMode=" + hash);
-            }
-            var uniquePath = folder + "/Different/Unique.asset";
-            Node(uniquePath);
-            var unique = Collect(Path.GetDirectoryName(uniquePath).Replace('\\', '/'));
-            typeof(ProjectBuilder).GetProperty("Collector").SetValue(builder, unique);
-            var uniquePack = new VersionPackInfo("unique-flat", "windows", false, true, Bundles(unique));
-            Call(new ResCollectInfoStep(), "CollectAssetBundleBuilds", new[] { typeof(ProjectBuilder), typeof(VersionPackInfo) }, builder, uniquePack);
-            Check(builder.Builds.Length == 1 && builder.Builds.Length == uniquePack.BundleList.Length && builder.Builds.All(b => !b.assetBundleName.Contains("/")), "Non-colliding FlatMode still produces build inputs normally.");
-        }
+                const string first = LiteConst.AssetRootPath + "/a/b_c/First.txt";
+                const string second = LiteConst.AssetRootPath + "/a_b/c/Second.txt";
+                foreach (var path in new[] { first, second })
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllText(path, path);
+                }
+                AssetDatabase.Refresh();
+                config.ResConfig.CopyToStreamingAssets = false;
+                var normal = builder.Build(config);
+                Check(normal.IsSuccess && builder.Builds.Single(b => b.assetBundleName == "a/b_c.ab").assetNames.Single() == first &&
+                    builder.Builds.Single(b => b.assetBundleName == "a_b/c.ab").assetNames.Single() == second,
+                    "Non-flat build keeps both logical bundles and their source paths. " + normal.ErrorInfo);
 
-        private static IEnumerable<UnityEditor.IMGUI.Controls.TreeViewItem> FlattenViewer(UnityEditor.IMGUI.Controls.TreeViewItem item)
-        {
-            yield return item;
-            if (item.children == null) yield break;
-            foreach (var child in item.children)
-            foreach (var descendant in FlattenViewer(child))
-                yield return descendant;
+                config.ResConfig.FlatMode = true;
+                foreach (var hash in new[] { false, true })
+                {
+                    config.ResConfig.HashMode = hash;
+                    var report = builder.Build(config);
+                    Check(!report.IsSuccess && report.ErrorInfo.Contains("Bundle build path collision") &&
+                        report.ErrorInfo.Contains("a/b_c.ab") && report.ErrorInfo.Contains("a_b/c.ab") &&
+                        report.ErrorInfo.Contains("a_b_c.ab") && builder.Manifest == null,
+                        "Flat collision reports both logical names and the output before native build, HashMode=" + hash);
+                }
+            });
         }
 
         private static void BundleViewerPaths()
         {
-            var folder = Root + "/Viewer";
-            var outsidePath = Outside + "/ViewerShared.asset";
+            const string outsidePath = Outside + "/Viewer/ViewerShared.asset";
+            const string first = Root + "/Viewer/Group.v2/MixedCase.asset";
+            const string second = Root + "/Viewer/Other/Second.asset";
+            const string moved = Root + "/Viewer/Other/Moved.asset";
             var shared = Node(outsidePath);
-            var first = folder + "/Group.v2/MixedCase.asset";
-            var second = folder + "/Other/Second.asset";
-            Node(first, shared); Node(second, shared);
-            var collector = Collect(folder);
-            var pack = new VersionPackInfo("viewer", "windows", false, false, Bundles(collector));
+            Node(first, shared);
+            Node(second, shared);
             var expectedPaths = new[] { first, second, outsidePath };
-            var expectedSize = expectedPaths.Sum(path => new FileInfo(path).Length);
-            var viewerType = typeof(BundleViewer.BundleViewerTreeView);
-            var findAsset = viewerType.GetMethod("FindFirstAssetPath", BindingFlags.Static | BindingFlags.NonPublic);
-            foreach (var mode in new[] { "BuildWithNormalMode", "BuildWithCombineMode" })
+            var tree = new BundleViewerTreeView(new TreeViewState());
+            BundleViewerTreeItem[] Rows()
             {
-                var tree = new BundleViewer.BundleViewerTreeView(new UnityEditor.IMGUI.Controls.TreeViewState());
-                // Keep the constructor's scheduled root scan from collecting unrelated cycle fixtures.
-                EditorApplication.delayCall -= tree.Reload;
-                viewerType.GetField("_collector", Private).SetValue(tree, collector);
-                var roots = (List<UnityEditor.IMGUI.Controls.TreeViewItem>)Call(tree, mode, new[] { typeof(VersionPackInfo) }, pack);
-                var nodes = roots.SelectMany(FlattenViewer).Cast<BundleViewer.BundleViewerTreeItem>().ToArray();
-                var assets = nodes.Where(n => n.Type != "bundle").ToArray();
-                Check(assets.Select(n => n.Path).OrderBy(p => p).SequenceEqual(expectedPaths.OrderBy(p => p)), mode + ": source casing and root-external paths are retained exactly.");
-                Check(assets.All(n => n.Size == new FileInfo(n.Path).Length), mode + ": resource size is read from the real source file.");
-                Check(roots.Cast<BundleViewer.BundleViewerTreeItem>().Sum(n => n.Size) == expectedSize, mode + ": aggregate size counts every resource once.");
-                foreach (var bundle in pack.BundleList)
-                {
-                    var item = tree.GetDependencyTreeItem(bundle.BundlePath);
-                    Check(item != null && item.Path == bundle.BundlePath && item.Type == "bundle", mode + ": Bundle row retains logical name " + bundle.BundlePath);
-                    Check(item.DependencyList.SequenceEqual(bundle.DependencyList), mode + ": dependency links retain logical Bundle keys.");
-                }
-                foreach (var node in nodes.Where(n => n.Type == "bundle"))
-                {
-                    var target = (string)findAsset.Invoke(null, new object[] { node });
-                    var firstAsset = FlattenViewer(node).Cast<BundleViewer.BundleViewerTreeItem>().First(n => n.Type != "bundle");
-                    Check(target == firstAsset.Path && expectedPaths.Contains(target), mode + ": Alt target resolves to the first real resource under " + node.Path);
-                    Check(AssetDatabase.IsValidFolder(PathUtils.GetParentPath(target)), mode + ": resolved Alt parent is an existing Unity project folder.");
-                    Check(node.Size == FlattenViewer(node).Cast<BundleViewer.BundleViewerTreeItem>().Where(n => n.Type != "bundle").Sum(n => n.Size), mode + ": intermediate folder size is correct.");
-                }
-                Check((string)findAsset.Invoke(null, new object[] { assets[0] }) == assets[0].Path, mode + ": resource row targeting preserves the real path.");
-                Check(findAsset.Invoke(null, new object[] { new BundleViewer.BundleViewerTreeItem { Type = "bundle", Path = "empty.ab" } }) == null, mode + ": empty virtual Bundle node has no target.");
+                tree.ExpandAll();
+                return tree.GetRows().Cast<BundleViewerTreeItem>().ToArray();
             }
-        }
 
+            var findAsset = typeof(BundleViewerTreeView).GetMethod("FindFirstAssetPath", BindingFlags.Static | BindingFlags.NonPublic);
+            tree.Refresh();
+            foreach (var combine in new[] { true, false })
+            {
+                tree.CombineMode = combine;
+                tree.Reload();
+                var nodes = Rows();
+                var assets = nodes.Where(n => expectedPaths.Contains(n.Path)).ToArray();
+                Check(assets.Length == expectedPaths.Length && expectedPaths.All(path => assets.Any(n => n.Path == path)) &&
+                    assets.All(n => n.Size == new FileInfo(n.Path).Length),
+                    "Viewer preserves real source paths and sizes including shared assets, CombineMode=" + combine);
+                Check(nodes.Where(n => n.depth == 0).Sum(n => n.Size) == nodes.Where(n => n.Type != "bundle").Sum(n => n.Size) &&
+                    nodes.Where(n => n.Type == "bundle").All(n => n.Size == n.children.Cast<BundleViewerTreeItem>().Sum(c => c.Size)),
+                    "Each viewer folder counts its children once, CombineMode=" + combine);
+                foreach (var asset in assets)
+                {
+                    var bundle = (BundleViewerTreeItem)asset.parent;
+                    var logicalPath = AssetPath.NormalizeBundlePath(AssetPath.StripAssetRoot(PathUtils.GetParentPath(asset.Path))) + LiteConst.BundleFileExt;
+                    Check(bundle.Path == logicalPath && (string)findAsset.Invoke(null, new object[] { bundle }) == asset.Path &&
+                        AssetDatabase.IsValidFolder(PathUtils.GetParentPath(asset.Path)),
+                        "Logical bundle and Alt-click target match " + asset.Path);
+                }
+            }
+
+            Check(AssetDatabase.MoveAsset(second, moved) == string.Empty, "Move an asset while the Viewer is open.");
+            tree.CombineMode = true;
+            tree.Reload();
+            tree.multiColumnHeader.SetSorting(2, true);
+            var stale = Rows();
+            Check(stale.Single(n => n.Path == second) is { Type: "Missing", Size: 0 } && stale.All(n => n.Path != moved),
+                "Changing display mode and sorting keep the previous collection and tolerate missing source files.");
+            tree.Refresh();
+            var updated = Rows();
+            Check(updated.All(n => n.Path != second) && updated.Single(n => n.Path == moved).Size == new FileInfo(moved).Length,
+                "Refresh replaces the previous collection and displays the moved file.");
+        }
     }
 }

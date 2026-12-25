@@ -11,324 +11,63 @@ namespace LiteQuark.Editor.LoadProfiler
     /// </summary>
     internal sealed class ProfilerTimelineView
     {
-        public event Action<ProfilerRecord> OnRecordSelected;
+        public event Action<ProfilerRecord, ProfilerSession> OnRecordSelected;
 
         private const float RowHeight = 20f;
         private const float HeaderHeight = 30f;
         private const float LeftMargin = 150f;
-        private const float MinBarWidth = 2f;
+        private const float MinBarWidth = 6f;
         private const float SessionHeaderHeight = 24f;
 
         private Vector2 _scrollPosition;
         private float _zoom = 1f;
         private float _panOffset;
-        private ProfilerSession _currentSession;
+        private long _selectedSessionId;
         private ProfilerRecord _selectedRecord;
-        private ProfilerRecord _hoveredRecord;
+        private ProfilerRecordInterval? _hoveredRow;
 
         // 多 Session 支持
-        private readonly List<ProfilerSession> _sessions = new();
         private bool _multiSessionMode;
 
         // 时间范围
         private long _timeRangeStart;
-        private long _timeRangeEnd;
-        private float _timeRangeDuration;
+        private float _contentHeight;
+        private long _duration;
+        private float TimeRangeDuration => Math.Max(1, _duration);
 
         // 缓存的绘制数据
-        private readonly List<TimelineRow> _rows = new();
-        private readonly List<SessionGroup> _sessionGroups = new();
-        private readonly List<ParallelRegion> _parallelRegions = new();
-        private readonly HashSet<long> _criticalPathRecordIds = new();
-
-        private struct TimelineRow
-        {
-            public ProfilerRecord Record;
-            public float StartX;
-            public float Width;
-            public int RowIndex;
-            public int SessionIndex;
-        }
-
-        private struct SessionGroup
-        {
-            public ProfilerSession Session;
-            public float StartY;
-            public float Height;
-            public int RowCount;
-        }
-
-        private struct ParallelRegion
-        {
-            public long StartTime;
-            public long EndTime;
-            public int ConcurrentCount;
-            public int SessionIndex;
-        }
-
-        public void SetSession(ProfilerSession session)
-        {
-            if (_currentSession == session && !_multiSessionMode) return;
-
-            _currentSession = session;
-            _sessions.Clear();
-            if (session != null) _sessions.Add(session);
-            _multiSessionMode = false;
-            _selectedRecord = null;
-            _hoveredRecord = null;
-            RebuildRows();
-        }
-
-        /// <summary>
-        /// 设置多个 Session（分组显示模式）
-        /// </summary>
-        public void SetSessions(List<ProfilerSession> sessions)
-        {
-            _sessions.Clear();
-            _sessions.AddRange(sessions);
-            _currentSession = _sessions.Count > 0 ? _sessions[0] : null;
-            _multiSessionMode = _sessions.Count > 1;
-            _selectedRecord = null;
-            _hoveredRecord = null;
-            RebuildRows();
-        }
+        private readonly List<ProfilerTimelineLayout> _sessionGroups = new();
 
         public void Clear()
         {
-            _currentSession = null;
-            _sessions.Clear();
-            _multiSessionMode = false;
             _selectedRecord = null;
-            _hoveredRecord = null;
-            _rows.Clear();
-            _sessionGroups.Clear();
-            _parallelRegions.Clear();
-            _criticalPathRecordIds.Clear();
+            _hoveredRow = null;
+            SetSessions(Array.Empty<ProfilerSession>());
         }
 
-        private void RebuildRows()
+        public void SetSessions(IReadOnlyList<ProfilerSession> sessions)
         {
-            _rows.Clear();
             _sessionGroups.Clear();
-            _parallelRegions.Clear();
-            _criticalPathRecordIds.Clear();
+            _multiSessionMode = sessions.Count > 1;
 
-            if (_sessions.Count == 0) return;
-
-            // 计算全局时间范围
             _timeRangeStart = long.MaxValue;
-            _timeRangeEnd = long.MinValue;
-            foreach (var session in _sessions)
+            var timeEnd = long.MinValue;
+            _contentHeight = 0f;
+            foreach (var session in sessions)
             {
                 if (session.Records.Count == 0) continue;
-                if (session.RequestTimestamp < _timeRangeStart) _timeRangeStart = session.RequestTimestamp;
-                if (session.CompleteTimestamp > _timeRangeEnd) _timeRangeEnd = session.CompleteTimestamp;
+                var group = new ProfilerTimelineLayout(session);
+                _sessionGroups.Add(group);
+                _timeRangeStart = Math.Min(_timeRangeStart, session.RequestTimestamp);
+                timeEnd = Math.Max(timeEnd, group.EndTimestamp);
+                _contentHeight += group.Rows.Count * RowHeight + (_multiSessionMode ? SessionHeaderHeight : 0);
             }
-
-            // 确保有有效的时间范围
-            if (_timeRangeEnd <= _timeRangeStart)
-            {
-                _timeRangeEnd = _timeRangeStart + 1;
-            }
-            _timeRangeDuration = _timeRangeEnd - _timeRangeStart;
-
-            // 为每个 Session 构建行
-            var currentY = 0f;
-            for (var sessionIndex = 0; sessionIndex < _sessions.Count; sessionIndex++)
-            {
-                var session = _sessions[sessionIndex];
-                if (session.Records.Count == 0) continue;
-
-                var sessionStartY = currentY;
-                if (_multiSessionMode)
-                {
-                    currentY += SessionHeaderHeight;
-                }
-
-                // 按开始时间排序
-                var sortedRecords = new List<ProfilerRecord>(session.Records);
-                sortedRecords.Sort((a, b) => a.StartTimestamp.CompareTo(b.StartTimestamp));
-
-                // 分配行（简单的贪心算法，避免重叠）
-                var rowEndTimes = new List<long>();
-
-                foreach (var record in sortedRecords)
-                {
-                    var rowIndex = FindAvailableRow(rowEndTimes, record.StartTimestamp);
-                    if (rowIndex >= rowEndTimes.Count)
-                    {
-                        rowEndTimes.Add(record.EndTimestamp);
-                    }
-                    else
-                    {
-                        rowEndTimes[rowIndex] = record.EndTimestamp;
-                    }
-
-                    _rows.Add(new TimelineRow
-                    {
-                        Record = record,
-                        RowIndex = rowIndex,
-                        SessionIndex = sessionIndex
-                    });
-                }
-
-                var rowCount = rowEndTimes.Count;
-                var sessionHeight = rowCount * RowHeight + (_multiSessionMode ? SessionHeaderHeight : 0);
-
-                _sessionGroups.Add(new SessionGroup
-                {
-                    Session = session,
-                    StartY = sessionStartY,
-                    Height = sessionHeight,
-                    RowCount = rowCount
-                });
-
-                // 计算并行区域
-                CalculateParallelRegions(sortedRecords, sessionIndex);
-
-                // 计算关键路径
-                CalculateCriticalPath(sortedRecords);
-
-                currentY = sessionStartY + sessionHeight + (_multiSessionMode ? 5 : 0);
-            }
-        }
-
-        private void CalculateCriticalPath(List<ProfilerRecord> records)
-        {
-            // 多 Session 模式下跳过关键路径计算（性能考虑）
-            if (_multiSessionMode || records.Count == 0 || records.Count > 200) return;
-
-            // 找到结束时间最晚的记录
-            ProfilerRecord lastRecord = null;
-            var latestEnd = long.MinValue;
-
-            foreach (var record in records)
-            {
-                if (record.EndTimestamp > latestEnd)
-                {
-                    latestEnd = record.EndTimestamp;
-                    lastRecord = record;
-                }
-            }
-
-            if (lastRecord == null) return;
-
-            // 按结束时间排序，用于二分查找优化
-            var sortedByEnd = new List<ProfilerRecord>(records);
-            sortedByEnd.Sort((a, b) => a.EndTimestamp.CompareTo(b.EndTimestamp));
-
-            // 从最后一个记录开始，回溯找到关键路径
-            var currentRecord = lastRecord;
-            var maxIterations = 100; // 防止无限循环
-            while (currentRecord != null && maxIterations-- > 0)
-            {
-                _criticalPathRecordIds.Add(currentRecord.RecordId);
-
-                // 使用二分查找找到结束时间 <= 当前开始时间的最后一个记录
-                var targetTime = currentRecord.StartTimestamp;
-                ProfilerRecord predecessor = null;
-
-                // 二分查找
-                var left = 0;
-                var right = sortedByEnd.Count - 1;
-                while (left <= right)
-                {
-                    var mid = (left + right) / 2;
-                    if (sortedByEnd[mid].EndTimestamp <= targetTime)
-                    {
-                        predecessor = sortedByEnd[mid];
-                        left = mid + 1;
-                    }
-                    else
-                    {
-                        right = mid - 1;
-                    }
-                }
-
-                // 确保不选择自己
-                if (predecessor != null && predecessor.RecordId == currentRecord.RecordId)
-                {
-                    predecessor = null;
-                    // 向前找一个
-                    for (var i = sortedByEnd.IndexOf(currentRecord) - 1; i >= 0; i--)
-                    {
-                        if (sortedByEnd[i].EndTimestamp <= targetTime)
-                        {
-                            predecessor = sortedByEnd[i];
-                            break;
-                        }
-                    }
-                }
-
-                currentRecord = predecessor;
-            }
-        }
-
-        private void CalculateParallelRegions(List<ProfilerRecord> records, int sessionIndex)
-        {
-            // 多 Session 模式下跳过并行区域计算（性能考虑）
-            if (_multiSessionMode || records.Count < 2 || records.Count > 500) return;
-
-            // 收集所有时间点
-            var events = new List<(long time, bool isStart)>();
-            foreach (var record in records)
-            {
-                events.Add((record.StartTimestamp, true));
-                events.Add((record.EndTimestamp, false));
-            }
-            events.Sort((a, b) => a.time != b.time ? a.time.CompareTo(b.time) : (a.isStart ? -1 : 1));
-
-            // 扫描线算法计算并行区域
-            var concurrentCount = 0;
-            var regionStart = 0L;
-
-            foreach (var evt in events)
-            {
-                if (concurrentCount >= 2 && evt.time > regionStart)
-                {
-                    _parallelRegions.Add(new ParallelRegion
-                    {
-                        StartTime = regionStart,
-                        EndTime = evt.time,
-                        ConcurrentCount = concurrentCount,
-                        SessionIndex = sessionIndex
-                    });
-                }
-
-                if (evt.isStart)
-                {
-                    concurrentCount++;
-                    if (concurrentCount == 2)
-                    {
-                        regionStart = evt.time;
-                    }
-                }
-                else
-                {
-                    if (concurrentCount >= 2)
-                    {
-                        regionStart = evt.time;
-                    }
-                    concurrentCount--;
-                }
-            }
-        }
-
-        private int FindAvailableRow(List<long> rowEndTimes, long startTime)
-        {
-            for (var i = 0; i < rowEndTimes.Count; i++)
-            {
-                if (rowEndTimes[i] <= startTime)
-                {
-                    return i;
-                }
-            }
-            return rowEndTimes.Count;
+            _duration = _sessionGroups.Count == 0 ? 0 : timeEnd - _timeRangeStart;
         }
 
         public void OnGUI(Rect rect)
         {
-            if (_sessions.Count == 0)
+            if (_sessionGroups.Count == 0)
             {
                 DrawEmptyMessage(rect);
                 return;
@@ -341,29 +80,22 @@ namespace LiteQuark.Editor.LoadProfiler
             EditorGUI.DrawRect(rect, ProfilerStyles.TimelineBackground);
 
             // 计算内容区域
-            var headerRect = new Rect(rect.x, rect.y, rect.width, HeaderHeight);
+            var headerRect = new Rect(rect.x, rect.y, rect.width - 16, HeaderHeight);
             var contentRect = new Rect(rect.x, rect.y + HeaderHeight, rect.width, rect.height - HeaderHeight);
 
             // 绘制时间轴刻度
             DrawTimeAxis(headerRect);
 
-            // 计算内容高度
-            var contentHeight = 20f;
-            if (_sessionGroups.Count > 0)
-            {
-                var lastGroup = _sessionGroups[_sessionGroups.Count - 1];
-                contentHeight = lastGroup.StartY + lastGroup.Height + 20;
-            }
-            var scrollViewRect = new Rect(0, 0, contentRect.width - 16, contentHeight);
+            var scrollViewRect = new Rect(0, 0, contentRect.width - 16, _contentHeight + RowHeight);
 
             _scrollPosition = GUI.BeginScrollView(contentRect, _scrollPosition, scrollViewRect);
             DrawRecordBars(scrollViewRect);
             GUI.EndScrollView();
 
             // 绘制悬停提示
-            if (_hoveredRecord != null)
+            if (_hoveredRow is { } row)
             {
-                DrawTooltip(rect);
+                DrawTooltip(rect, row);
             }
         }
 
@@ -380,8 +112,8 @@ namespace LiteQuark.Editor.LoadProfiler
 
             // 计算可见时间范围
             var timelineWidth = rect.width - LeftMargin;
-            var visibleDuration = _timeRangeDuration / _zoom;
-            var visibleStart = _timeRangeStart + (long)(_panOffset * _timeRangeDuration);
+            var visibleDuration = TimeRangeDuration / _zoom;
+            var visibleStart = _timeRangeStart + (long)(_panOffset * TimeRangeDuration);
 
             // 计算刻度间隔（自适应）
             var interval = CalculateTickInterval(visibleDuration, timelineWidth);
@@ -404,7 +136,7 @@ namespace LiteQuark.Editor.LoadProfiler
             }
 
             // 绘制总时长标签
-            var durationLabel = $"Total: {_timeRangeDuration:F0}ms";
+            var durationLabel = $"Total: {_duration}ms";
             GUI.Label(new Rect(rect.x + 5, rect.y + 5, 100, 20), durationLabel, EditorStyles.boldLabel);
         }
 
@@ -412,7 +144,7 @@ namespace LiteQuark.Editor.LoadProfiler
         {
             // 目标：每 80-120 像素一个刻度
             var targetTickCount = width / 100f;
-            var rawInterval = visibleDuration / targetTickCount;
+            var rawInterval = Math.Max(1f, visibleDuration / targetTickCount);
 
             // 取整到合适的值（1, 2, 5, 10, 20, 50, 100, ...）
             var magnitude = (long)Math.Pow(10, Math.Floor(Math.Log10(rawInterval)));
@@ -429,7 +161,7 @@ namespace LiteQuark.Editor.LoadProfiler
 
         private float TimeToX(long timestamp, float startX, float width)
         {
-            var normalizedTime = (timestamp - _timeRangeStart - _panOffset * _timeRangeDuration) / _timeRangeDuration;
+            var normalizedTime = (timestamp - _timeRangeStart - _panOffset * TimeRangeDuration) / TimeRangeDuration;
             return startX + normalizedTime * width * _zoom;
         }
 
@@ -442,138 +174,87 @@ namespace LiteQuark.Editor.LoadProfiler
         private void DrawRecordBars(Rect scrollViewRect)
         {
             var timelineWidth = scrollViewRect.width - LeftMargin;
-            _hoveredRecord = null;
-
-            // 绘制并行区域高亮
-            DrawParallelRegions(scrollViewRect, timelineWidth);
+            _hoveredRow = null;
 
             // 绘制左侧名称区域背景（防止缩放时条形图与名称重叠）
             EditorGUI.DrawRect(new Rect(0, 0, LeftMargin, scrollViewRect.height), ProfilerStyles.TimelineBackground);
 
-            // 绘制 Session 分组头
-            if (_multiSessionMode)
+            var y = 0f;
+            foreach (var group in _sessionGroups)
             {
-                foreach (var group in _sessionGroups)
+                if (_multiSessionMode)
                 {
-                    var headerRect = new Rect(0, group.StartY, scrollViewRect.width, SessionHeaderHeight);
-                    EditorGUI.DrawRect(headerRect, new Color(0.25f, 0.25f, 0.3f, 1f));
-
-                    var sessionName = PathUtils.GetFileName(group.Session.RequestPath);
-                    var labelRect = new Rect(5, group.StartY + 4, LeftMargin - 10, SessionHeaderHeight - 8);
-                    GUI.Label(labelRect, $"[{group.Session.SessionId}] {sessionName}", EditorStyles.boldLabel);
-
-                    var durationRect = new Rect(LeftMargin, group.StartY + 4, 100, SessionHeaderHeight - 8);
-                    GUI.Label(durationRect, $"{group.Session.TotalDuration:F1}ms", EditorStyles.miniLabel);
+                    EditorGUI.DrawRect(new Rect(0, y, scrollViewRect.width, SessionHeaderHeight), new Color(0.25f, 0.25f, 0.3f, 1f));
+                    var session = group.Session;
+                    var name = PathUtils.GetFileName(session.RequestPath);
+                    GUI.Label(new Rect(5, y + 4, LeftMargin - 10, 16), $"[{session.SessionId}] {name}", EditorStyles.boldLabel);
+                    GUI.Label(new Rect(LeftMargin, y + 4, 200, 16), $"{session.State}  {group.EndTimestamp - session.RequestTimestamp:F1}ms", EditorStyles.miniLabel);
+                    y += SessionHeaderHeight;
                 }
+                DrawGroupBars(group, scrollViewRect, timelineWidth, y);
+                y += group.Rows.Count * RowHeight;
             }
+            DrawGridLines(scrollViewRect, timelineWidth);
+        }
 
-            foreach (var row in _rows)
+        private void DrawGroupBars(ProfilerTimelineLayout group, Rect scrollViewRect, float timelineWidth, float baseY)
+        {
+            for (var i = 0; i < group.Rows.Count; i++)
             {
+                var row = group.Rows[i];
                 var record = row.Record;
-                var group = _sessionGroups[row.SessionIndex];
-                var baseY = group.StartY + (_multiSessionMode ? SessionHeaderHeight : 0);
-                var y = baseY + row.RowIndex * RowHeight + 2;
+                var selected = record == _selectedRecord && group.Session.SessionId == _selectedSessionId;
+                var y = baseY + i * RowHeight + 2;
 
                 // 计算条形位置
-                var startX = TimeToX(record.StartTimestamp, LeftMargin, timelineWidth);
-                var endX = TimeToX(record.EndTimestamp, LeftMargin, timelineWidth);
-                var barWidth = Mathf.Max(MinBarWidth, endX - startX);
-
-                // 裁剪到可见区域
+                var startX = TimeToX(row.StartTimestamp, LeftMargin, timelineWidth);
+                var endX = TimeToX(row.EndTimestamp, LeftMargin, timelineWidth);
                 if (startX > scrollViewRect.width || endX < LeftMargin) continue;
 
+                // 同毫秒完成的操作用最小宽度表示，时间轴末端的标记也要可点击。
+                startX = Mathf.Clamp(startX, LeftMargin, scrollViewRect.width - MinBarWidth);
+                var barWidth = Mathf.Max(MinBarWidth, Mathf.Min(endX, scrollViewRect.width) - startX);
                 var barRect = new Rect(startX, y, barWidth, RowHeight - 4);
 
                 // 绘制条形
                 var color = ProfilerStyles.GetLoadTypeColor(record.Type);
                 if (!record.IsSuccess) color = ProfilerStyles.ErrorColor;
-                if (record == _selectedRecord) color = Color.Lerp(color, Color.white, 0.3f);
+                if (selected) color = Color.Lerp(color, Color.white, 0.3f);
 
                 EditorGUI.DrawRect(barRect, color);
 
-                // 绘制关键路径标记
-                var isCriticalPath = _criticalPathRecordIds.Contains(record.RecordId);
-                if (isCriticalPath)
-                {
-                    // 绘制金色边框表示关键路径
-                    DrawRectOutline(barRect, new Color(1f, 0.8f, 0f, 1f));
-                    // 绘制顶部高亮条
-                    EditorGUI.DrawRect(new Rect(barRect.x, barRect.y, barRect.width, 2), new Color(1f, 0.8f, 0f, 1f));
-                }
-
                 // 绘制边框（选中/悬停）
-                if (record == _hoveredRecord || record == _selectedRecord)
+                var hovered = barRect.Contains(Event.current.mousePosition);
+                if (hovered || selected)
                 {
                     DrawRectOutline(barRect, Color.white);
                 }
 
-                // 绘制标签（如果空间足够）
+                var label = PathUtils.GetFileName(record.DisplayPath);
                 if (barWidth > 30)
                 {
-                    var labelRect = new Rect(barRect.x + 2, barRect.y, barRect.width - 4, barRect.height);
-                    var label = PathUtils.GetFileName(record.DisplayPath);
-                    GUI.Label(labelRect, label, EditorStyles.miniLabel);
+                    GUI.Label(new Rect(barRect.x + 2, barRect.y, barRect.width - 4, barRect.height), label, EditorStyles.miniLabel);
                 }
-
-                // 绘制左侧名称（仅单 Session 模式）
-                if (!_multiSessionMode)
-                {
-                    var nameRect = new Rect(5, y, LeftMargin - 10, RowHeight - 4);
-                    var displayName = PathUtils.GetFileName(record.DisplayPath);
-                    if (displayName.Length > 18) displayName = displayName.Substring(0, 15) + "...";
-                    GUI.Label(nameRect, displayName, EditorStyles.miniLabel);
-                }
-
-                // 检测悬停
-                if (barRect.Contains(Event.current.mousePosition))
-                {
-                    _hoveredRecord = record;
-                }
+                GUI.Label(new Rect(5, y, LeftMargin - 10, RowHeight - 4), label, EditorStyles.miniLabel);
+                if (hovered) _hoveredRow = row;
 
                 // 检测点击
-                if (Event.current.type == EventType.MouseDown && barRect.Contains(Event.current.mousePosition))
+                if (Event.current.type == EventType.MouseDown && hovered)
                 {
                     _selectedRecord = record;
-                    OnRecordSelected?.Invoke(record);
+                    _selectedSessionId = group.Session.SessionId;
+                    OnRecordSelected?.Invoke(record, group.Session);
                     Event.current.Use();
                 }
-            }
-
-            // 绘制网格线
-            DrawGridLines(scrollViewRect, timelineWidth);
-        }
-
-        private void DrawParallelRegions(Rect scrollViewRect, float timelineWidth)
-        {
-            foreach (var region in _parallelRegions)
-            {
-                var group = _sessionGroups[region.SessionIndex];
-                var baseY = group.StartY + (_multiSessionMode ? SessionHeaderHeight : 0);
-
-                var startX = TimeToX(region.StartTime, LeftMargin, timelineWidth);
-                var endX = TimeToX(region.EndTime, LeftMargin, timelineWidth);
-
-                // 裁剪到可见区域
-                if (startX > scrollViewRect.width || endX < LeftMargin) continue;
-
-                startX = Mathf.Max(startX, LeftMargin);
-                endX = Mathf.Min(endX, scrollViewRect.width);
-
-                var regionRect = new Rect(startX, baseY, endX - startX, group.RowCount * RowHeight);
-
-                // 根据并发数量调整颜色强度
-                var alpha = Mathf.Clamp(0.1f + region.ConcurrentCount * 0.05f, 0.1f, 0.3f);
-                var color = new Color(0.2f, 0.6f, 1f, alpha);
-                EditorGUI.DrawRect(regionRect, color);
             }
         }
 
         private void DrawGridLines(Rect rect, float timelineWidth)
         {
             // 绘制垂直网格线（与时间轴刻度对齐）
-            var visibleDuration = _timeRangeDuration / _zoom;
+            var visibleDuration = TimeRangeDuration / _zoom;
             var interval = CalculateTickInterval(visibleDuration, timelineWidth);
-            var visibleStart = _timeRangeStart + (long)(_panOffset * _timeRangeDuration);
+            var visibleStart = _timeRangeStart + (long)(_panOffset * TimeRangeDuration);
             var startTick = (long)Math.Ceiling((double)visibleStart / interval) * interval;
 
             for (var tick = startTick; tick < visibleStart + visibleDuration; tick += interval)
@@ -585,7 +266,7 @@ namespace LiteQuark.Editor.LoadProfiler
             }
         }
 
-        private void DrawRectOutline(Rect rect, Color color)
+        private static void DrawRectOutline(Rect rect, Color color)
         {
             EditorGUI.DrawRect(new Rect(rect.x, rect.y, rect.width, 1), color);
             EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 1, rect.width, 1), color);
@@ -593,14 +274,13 @@ namespace LiteQuark.Editor.LoadProfiler
             EditorGUI.DrawRect(new Rect(rect.xMax - 1, rect.y, 1, rect.height), color);
         }
 
-        private void DrawTooltip(Rect containerRect)
+        private static void DrawTooltip(Rect containerRect, ProfilerRecordInterval row)
         {
-            if (_hoveredRecord == null) return;
-
+            var record = row.Record;
             var mousePos = Event.current.mousePosition;
-            var tooltipWidth = 220f;
-            var tooltipHeight = 90f;
-            var lineHeight = 18f;
+            const float tooltipWidth = 220f;
+            const float lineHeight = 18f;
+            var tooltipHeight = (row.IsClipped ? 5 : 4) * lineHeight + 12;
 
             // 确保提示框在容器内
             var x = mousePos.x + 15;
@@ -614,18 +294,19 @@ namespace LiteQuark.Editor.LoadProfiler
             EditorGUI.DrawRect(tooltipRect, new Color(0.1f, 0.1f, 0.1f, 0.95f));
             DrawRectOutline(tooltipRect, Color.gray);
 
-            // 绘制内容（使用 GUI.Label 而非 GUILayout）
-            var labelX = tooltipRect.x + 5;
-            var labelY = tooltipRect.y + 5;
-            var labelWidth = tooltipRect.width - 10;
-
-            GUI.Label(new Rect(labelX, labelY, labelWidth, lineHeight), PathUtils.GetFileName(_hoveredRecord.DisplayPath), EditorStyles.boldLabel);
-            labelY += lineHeight;
-            GUI.Label(new Rect(labelX, labelY, labelWidth, lineHeight), $"Type: {_hoveredRecord.Type}", EditorStyles.miniLabel);
-            labelY += lineHeight;
-            GUI.Label(new Rect(labelX, labelY, labelWidth, lineHeight), $"Duration: {_hoveredRecord.Duration:F1}ms", EditorStyles.miniLabel);
-            labelY += lineHeight;
-            GUI.Label(new Rect(labelX, labelY, labelWidth, lineHeight), $"Source: {_hoveredRecord.Source}", EditorStyles.miniLabel);
+            var line = new Rect(x + 5, y + 5, tooltipWidth - 10, lineHeight);
+            GUI.Label(line, PathUtils.GetFileName(record.DisplayPath), EditorStyles.boldLabel);
+            line.y += lineHeight;
+            GUI.Label(line, $"Type: {record.Type}", EditorStyles.miniLabel);
+            line.y += lineHeight;
+            GUI.Label(line, $"{row.DurationLabel}: {row.Duration:F1}ms", EditorStyles.miniLabel);
+            if (row.IsClipped)
+            {
+                line.y += lineHeight;
+                GUI.Label(line, $"Full Operation: {record.Duration:F1}ms", EditorStyles.miniLabel);
+            }
+            line.y += lineHeight;
+            GUI.Label(line, $"Source: {record.Source}", EditorStyles.miniLabel);
         }
 
         private void HandleInput(Rect rect)

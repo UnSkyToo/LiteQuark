@@ -125,18 +125,21 @@ namespace LiteQuark.Editor
                 LiteRuntime.Task.AddTask(fixture.AssetGate, LiteConst.TaskGroupId.Asset);
                 await ValidationWait.Until(() => fixture.AssetGate.IsExecuted, "Restart Asset group gate");
 
-                bool extractionStarted = false, extractionSucceeded = false;
+                object extraction = null;
+                var extractionSucceeded = false;
                 void ObserveExtraction(AssetLoadEventArgs load)
                 {
-                    if (load.TargetType != AssetLoadEventType.Asset || load.AssetType != typeof(GameObject) || load.AssetPath != PrefabPath) return;
-                    if (load.Timing == AssetLoadEventTiming.Begin) extractionStarted = true;
-                    else extractionSucceeded = load.IsSuccess;
+                    if (load.TargetType != AssetLoadEventType.Asset) return;
+                    if (load.Timing == AssetLoadEventTiming.Begin && load.AssetType == typeof(GameObject) && load.AssetPath == PrefabPath)
+                        extraction = load.Target;
+                    else if (load.Timing == AssetLoadEventTiming.End && ReferenceEquals(load.Target, extraction))
+                        extractionSucceeded = load.IsSuccess;
                 }
                 AssetLoadEventDispatcher.OnLoadEvent += ObserveExtraction;
                 try
                 {
                     var pending = Open(oldUI).Preserve();
-                    Check(extractionStarted && !extractionSucceeded && pending.Status == UniTaskStatus.Pending,
+                    Check(extraction != null && !extractionSucceeded && pending.Status == UniTaskStatus.Pending,
                         "OpenUI is waiting for GameObject extraction behind the occupied asset slot.");
                     fixture.RequestRestart = true;
                     await ValidationWait.Until(() => pending.Status.IsCompleted(), "Restart cancels the old OpenUI");

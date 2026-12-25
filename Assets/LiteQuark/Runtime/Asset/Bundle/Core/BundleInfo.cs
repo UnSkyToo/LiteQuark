@@ -11,6 +11,8 @@ namespace LiteQuark.Runtime
         public string Hash { get; set; }
         public long Size { get; set; }
         public string[] AssetList { get; set; }
+
+        /// <summary>Logical paths of directly referenced bundles, encoded as bundle IDs on disk.</summary>
         public string[] DependencyList { get; set; }
 
         public BundleInfo()

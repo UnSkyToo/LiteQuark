@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using LiteQuark.Runtime;
 using UnityEditor;
 
@@ -15,7 +16,8 @@ namespace LiteQuark.Editor
         public string Version => BuildConfig.Version;
         public ResBuildConfig ResConfig => BuildConfig.ResConfig;
         public AppBuildConfig AppConfig => BuildConfig.AppConfig;
-        public ResCollector Collector { get; private set; }
+        public BuildAssetBundleOptions ResBuildOptions { get; set; }
+        public VersionPackInfo PackInfo { get; set; }
         public UnityEngine.AssetBundleManifest Manifest { get; set; }
         public AssetBundleBuild[] Builds { get; set; } = Array.Empty<AssetBundleBuild>();
 
@@ -26,7 +28,8 @@ namespace LiteQuark.Editor
         public ProjectBuildReport Build(ProjectBuildConfig buildConfig)
         {
             BuildConfig = buildConfig;
-            Collector = new ResCollector();
+            ResBuildOptions = default;
+            PackInfo = null;
             Manifest = null;
             Builds = Array.Empty<AssetBundleBuild>();
 
@@ -39,10 +42,9 @@ namespace LiteQuark.Editor
         {
             var stepList = new List<IBuildStep>();
 
-            stepList.Add(new BuilderConfigureStep());
-
-            var resStep = GenerateResBuildStep(config.ResConfig);
-            stepList.AddRange(resStep);
+            var resSteps = GenerateResBuildStep(config.ResConfig);
+            stepList.Add(new BuilderConfigureStep(resSteps.Length > 0));
+            stepList.AddRange(resSteps);
 
             var appStep = GenerateAppBuildStep(config.AppConfig);
             stepList.AddRange(appStep);
@@ -141,15 +143,31 @@ namespace LiteQuark.Editor
             InvokeCallbacks(callbacks, nameof(IBuildCallback.PreProjectBuild),
                 callback => callback.PreProjectBuild(BuildConfig), required: true);
 
-            foreach (var step in stepList)
+            string pendingPath = null;
+            for (var i = 0; i < stepList.Length; i++)
             {
+                var step = stepList[i];
                 var sw = Stopwatch.StartNew();
                 Log($"<{step.Name}> start.");
                 try
                 {
                     InvokeCallbacks(callbacks, nameof(IBuildCallback.PreStepBuild),
                         callback => callback.PreStepBuild(BuildConfig, step.GetType(), step.Name), required: true);
+                    // 在首次改动缓存前标记，非增量清理也不能移除该标记。
+                    if (pendingPath == null && step is ResCleanFileStep or ResBuildFileStep)
+                    {
+                        Directory.CreateDirectory(GetRootOutputPath());
+                        pendingPath = GetBundlePendingPath();
+                        File.Create(pendingPath).Dispose();
+                    }
                     step.Execute(this);
+
+                    // 以实际排定的步骤为准，发布和可选的复制都成功后才允许使用清单。
+                    if (pendingPath != null && (i == stepList.Length - 1 || stepList[i + 1] is AppPrepareStep))
+                    {
+                        File.Delete(pendingPath);
+                        pendingPath = null;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -201,6 +219,24 @@ namespace LiteQuark.Editor
         internal string GetBundleCachePath()
         {
             return $"{GetRootOutputPath()}/BundleCache";
+        }
+
+        private string GetBundlePendingPath() => GetBundleCachePath() + ".pending";
+
+        internal string ResolvePlayerManifestPath()
+        {
+            var manifestPath = Path.Combine(GetBundleCachePath(), "BundleCache.manifest");
+            var pending = File.Exists(GetBundlePendingPath());
+            if (!pending && File.Exists(manifestPath)) return manifestPath;
+
+            var versionFile = AppUtils.GetVersionFileName();
+            if (File.Exists(Path.Combine(GetResOutputPath(), versionFile)) ||
+                File.Exists(PathUtils.GetStreamingAssetsPath(LiteConst.Tag, versionFile)))
+            {
+                var reason = pending ? "Resource build incomplete" : "Bundle manifest missing";
+                throw new InvalidOperationException($"{reason} ({manifestPath}). Rebuild resources before building the App.");
+            }
+            return null;
         }
 
         public string GetAppOutputPath()

@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using LiteQuark.Runtime;
+using UnityEngine;
 
 namespace LiteQuark.Editor
 {
@@ -12,10 +16,9 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
-            var collector = builder.Collector;
-            var versionPack = collector.GetVersionPackInfo(builder.Version, builder.Target, builder.ResConfig.HashMode, builder.ResConfig.FlatMode);
-
-            if (builder.ResConfig.HashMode)
+            var versionPack = builder.PackInfo;
+            ApplyDirectDependencies(versionPack, builder.Manifest);
+            if (versionPack.HashMode)
             {
                 versionPack.ApplyHash(builder.Manifest);
             }
@@ -48,7 +51,7 @@ namespace LiteQuark.Editor
                 {
                     PathUtils.DeleteDirectory(previousPath);
                 }
-                catch (System.Exception ex) when (ex is IOException or System.UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     LEditorLog.Warning($"Resources published. Could not remove backup at {previousPath} ({ex.Message}).");
                 }
@@ -61,6 +64,40 @@ namespace LiteQuark.Editor
                 }
                 PathUtils.DeleteDirectory(stagingPath);
             }
+        }
+
+        private static void ApplyDirectDependencies(VersionPackInfo pack, AssetBundleManifest manifest)
+        {
+            // Unity 返回的是构建文件名。FlatMode 会改变文件名，发布时才追加 Hash。
+            var byFile = pack.BundleList.ToDictionary(pack.GetBundleFileBuildPath, StringComparer.Ordinal);
+            var bundles = new Dictionary<string, BundleInfo>(pack.BundleList.Length, StringComparer.Ordinal);
+            foreach (var file in manifest.GetAllAssetBundles())
+            {
+                if (!byFile.TryGetValue(file, out var bundle))
+                {
+                    throw new InvalidOperationException($"Unexpected bundle in build manifest: {file}");
+                }
+
+                var dependencies = manifest.GetDirectDependencies(file);
+                for (var i = 0; i < dependencies.Length; i++)
+                {
+                    if (!byFile.TryGetValue(dependencies[i], out var dependency))
+                    {
+                        throw new InvalidOperationException($"Unknown bundle dependency: {file} -> {dependencies[i]}");
+                    }
+                    dependencies[i] = dependency.BundlePath;
+                }
+                Array.Sort(dependencies, StringComparer.Ordinal);
+                bundle.DependencyList = dependencies;
+                bundles.Add(bundle.BundlePath, bundle);
+            }
+
+            if (bundles.Count != pack.BundleList.Length)
+            {
+                var missing = pack.BundleList.First(bundle => !bundles.ContainsKey(bundle.BundlePath));
+                throw new InvalidOperationException($"Bundle missing from build manifest: {missing.BundlePath}");
+            }
+            AssetBundleDependencyValidator.Validate(bundles);
         }
     }
 }

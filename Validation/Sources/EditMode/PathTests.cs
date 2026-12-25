@@ -76,6 +76,7 @@ namespace LiteQuark.Editor
                 (Root: "https://cdn.example/res/", Child: "/UI/Icon.ab/", Expected: "https://cdn.example/res/UI/Icon.ab"),
                 (Root: "https://cdn.example/base.json", Child: "Icon.ab", Expected: "https://cdn.example/base.json/Icon.ab"),
                 (Root: "https://cdn.example/res?token=a%2Bb#part", Child: "UI/My Icon.ab", Expected: "https://cdn.example/res/UI/My%20Icon.ab?token=a%2Bb#part"),
+                (Root: "https://cdn.example/res?token=x", Child: "UI&Music/Intro?.ab", Expected: "https://cdn.example/res/UI%26Music/Intro%3F.ab?token=x"),
                 (Root: "https://cdn.example/base%20dir", Child: "UI/中文 #100%.ab", Expected: "https://cdn.example/base%20dir/UI/%E4%B8%AD%E6%96%87%20%23100%25.ab"),
                 (Root: "https://cdn.example/res", Child: "a%20b.ab", Expected: "https://cdn.example/res/a%2520b.ab"),
                 (Root: "https://cdn.example/res", Child: "UI\\Icon.ab", Expected: "https://cdn.example/res/UI/Icon.ab"),

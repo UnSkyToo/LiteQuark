@@ -79,6 +79,7 @@ namespace LiteQuark.Runtime
 
             _bundleLoader = null;
             _packInfo = null;
+            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.SystemClosed, null, true);
         }
 
         public void Tick(float deltaTime)

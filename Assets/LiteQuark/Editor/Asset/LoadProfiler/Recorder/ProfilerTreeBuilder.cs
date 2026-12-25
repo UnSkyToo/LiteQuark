@@ -3,77 +3,47 @@ using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
-    /// <summary>
-    /// 依赖树构建器
-    /// 从 Session 的 Records 构建依赖关系树
-    /// </summary>
     internal static class ProfilerTreeBuilder
     {
-        /// <summary>
-        /// 为 Session 构建依赖树
-        /// </summary>
-        public static void Build(ProfilerSession session)
+        public static ProfilerDependencyNode Build(ProfilerSession session)
         {
-            if (session.DependencyTree == null || session.Records.Count == 0) return;
-
-            var nodeMap = new Dictionary<string, ProfilerDependencyNode>();
-            var root = session.DependencyTree;
-            nodeMap[root.Path] = root;
-
-            // 第一遍：创建所有 Bundle 节点
+            var root = new ProfilerDependencyNode();
+            var bundles = new Dictionary<long, ProfilerRecord>();
             foreach (var record in session.Records)
             {
-                if (record.Type == AssetLoadEventType.Bundle)
-                {
-                    var node = new ProfilerDependencyNode(record);
-                    nodeMap[record.BundlePath] = node;
-                }
+                if (record.Type == AssetLoadEventType.Bundle) bundles.Add(record.RecordId, record);
             }
 
-            // 第二遍：建立 Bundle 之间的依赖关系
+            var main = root;
+            if (bundles.TryGetValue(session.MainBundleRecordId, out var bundle))
+            {
+                var expanded = new HashSet<long>();
+                main = BuildBundle(bundle, bundles, expanded);
+                root.Children.Add(main);
+            }
+
+            // 同一次 Asset 提取可以由主包读取和主包缓存命中分别加入。
             foreach (var record in session.Records)
             {
-                if (record.Type != AssetLoadEventType.Bundle) continue;
-                if (!nodeMap.TryGetValue(record.BundlePath, out var node)) continue;
-
-                foreach (var dep in record.Dependencies)
-                {
-                    if (!nodeMap.TryGetValue(dep, out var depNode))
-                    {
-                        // 依赖不在 Records 中（可能是缓存的），创建虚拟节点
-                        depNode = ProfilerDependencyNode.CreateVirtual(dep, AssetLoadEventType.Bundle, AssetLoadEventSource.Cached);
-                        nodeMap[dep] = depNode;
-                    }
-
-                    if (depNode.Parent != null) continue;
-
-                    node.AddChild(depNode);
-                }
+                if (record.Type != AssetLoadEventType.Bundle) main.Children.Add(new ProfilerDependencyNode(record));
             }
+            return root;
+        }
 
-            // 第三遍：把没有父节点的 Bundle 挂载到根节点，并处理 Asset/Scene
-            foreach (var record in session.Records)
+        private static ProfilerDependencyNode BuildBundle(ProfilerRecord record,
+            Dictionary<long, ProfilerRecord> bundles, HashSet<long> expanded)
+        {
+            if (!expanded.Add(record.RecordId)) return new ProfilerDependencyNode(record, isShared: true);
+
+            var node = new ProfilerDependencyNode(record);
+            foreach (var id in record.DependencyRecordIds)
             {
-                if (record.Type == AssetLoadEventType.Bundle)
+                if (bundles.TryGetValue(id, out var child))
                 {
-                    if (nodeMap.TryGetValue(record.BundlePath, out var node) && node.Parent == null)
-                    {
-                        root.AddChild(node);
-                    }
-                }
-                else if (record.Type == AssetLoadEventType.Asset || record.Type == AssetLoadEventType.Scene)
-                {
-                    var assetNode = new ProfilerDependencyNode(record);
-                    if (nodeMap.TryGetValue(record.BundlePath, out var bundleNode))
-                    {
-                        bundleNode.AddChild(assetNode);
-                    }
-                    else
-                    {
-                        root.AddChild(assetNode);
-                    }
+                    node.Children.Add(BuildBundle(child, bundles, expanded));
                 }
             }
+            return node;
         }
     }
 }

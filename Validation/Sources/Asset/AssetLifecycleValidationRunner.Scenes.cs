@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using LiteQuark.Editor.LoadProfiler;
 using LiteQuark.Runtime;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -37,6 +38,59 @@ namespace LiteQuark.Editor
                     bundle == null && dependency == null, "The late scene unloads and both Bundles are released.");
             }
             finally { SceneManager.sceneLoaded -= ObserveScene; }
+        }
+
+        private static async UniTask ProfilerRestart(ProfilerCore profiler)
+        {
+            var runtime = LiteRuntime.Instance;
+            var settings = runtime.Launcher.Settings.Asset;
+            var mode = settings.BundleModeByBuild;
+            var limit = settings.ConcurrencyLimit;
+            async UniTask Restart()
+            {
+                var previous = LiteRuntime.Asset;
+                runtime.Restart();
+                await ValidationWait.Until(() => runtime.State == LiteRuntime.RuntimeState.Running &&
+                    !ReferenceEquals(previous, LiteRuntime.Asset), "Restart with profiler recording");
+            }
+
+            try
+            {
+                // A single slot leaves the scene bundle pending when its material completes.
+                settings.BundleModeByBuild = new BuildValue<BundleLoadMode>(BundleLoadMode.BuiltIn);
+                settings.ConcurrencyLimit = 1;
+                await Restart();
+                settings.ConcurrencyLimit = limit;
+                using var interrupted = LiteRuntime.Asset.LoadSceneHandle(ScenePath);
+                var oldSession = LatestSession;
+                await ValidationWait.Until(() => oldSession.BundleCount > 0 || interrupted.IsDone, "First scene dependency");
+                Check(!interrupted.IsDone && oldSession.BundleCount == 1, "The scene still waits after its dependency completed.");
+                var dependency = oldSession.Records.Single(r => r.Type == AssetLoadEventType.Bundle);
+                await Restart();
+                Check(interrupted.State == AssetHandleState.Failed && oldSession.State == ProfilerSessionState.Failed &&
+                    profiler.GetAllSessions().Contains(oldSession) &&
+                    profiler.GetAllRecords().Contains(dependency), "Restart retains the first session and completed dependency history.");
+
+                using var fresh = LiteRuntime.Asset.LoadSceneHandle(ScenePath);
+                var session = LatestSession;
+                await ValidationWait.Until(() => fresh.IsDone, "Reload the scene after restart");
+                var scene = fresh.Result.Value;
+                fresh.Dispose();
+                await ValidationWait.Until(() => !scene.isLoaded, "Unload reloaded scene");
+                Check(session.BundleCount == 2 && session.Records.Any(r => r.Type == AssetLoadEventType.Bundle &&
+                    r.BundlePath == dependency.BundlePath && r.RecordId != dependency.RecordId && r.IsSuccess),
+                    "The new session records its own scene bundle and material read.");
+                var load = session.Records.Single(r => r.Type == AssetLoadEventType.Scene);
+                Check(session.State == ProfilerSessionState.Succeeded && load.IsSuccess && load.RecordId != session.SessionId &&
+                    session.DependencyTree.Children.Single().Children.Any(child => child.Record == load),
+                    "The scene request and scene load have separate identities even though they share one scene cache.");
+            }
+            finally
+            {
+                settings.BundleModeByBuild = mode;
+                settings.ConcurrencyLimit = limit;
+                await Restart();
+            }
         }
 
         private static async UniTask RestartWithScene()

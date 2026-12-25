@@ -34,8 +34,6 @@ namespace LiteQuark.Editor
 
         internal static BuildPlayerOptions CreateBuildPlayerOptions(ProjectBuilder builder, string locationPathName)
         {
-            var cachePath = builder.GetBundleCachePath();
-            var manifestPath = Path.Combine(cachePath, Path.GetFileName(cachePath) + ".manifest");
             return new BuildPlayerOptions
             {
                 target = builder.Target,
@@ -43,7 +41,7 @@ namespace LiteQuark.Editor
                 options = builder.AppConfig.Options,
                 locationPathName = locationPathName,
                 scenes = builder.GetBuildSceneList(),
-                assetBundleManifestPath = File.Exists(manifestPath) ? manifestPath : null
+                assetBundleManifestPath = builder.ResolvePlayerManifestPath()
             };
         }
 

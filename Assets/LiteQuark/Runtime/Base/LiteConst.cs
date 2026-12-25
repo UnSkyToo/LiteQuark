@@ -9,8 +9,6 @@ namespace LiteQuark.Runtime
         public const string AssetRootName = "Assets";
         public const string BundleFileExt = ".ab";
 
-        public static readonly char[] InvalidFileNameChars = new char[] { '&', '?' };
-
         public const float MinIntervalTime = 0.00001f;
 
         public static class TaskGroupId

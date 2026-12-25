@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -11,25 +10,29 @@ namespace LiteQuark.Editor.BundleViewer
 {
     internal class BundleViewerTreeView : TreeView
     {
-        public event Action<BundleViewerTreeItem> OnItemSelectionChanged;
-
         public bool CombineMode { get; set; } = true;
 
-        public bool IsLoaded { get; private set; } = false;
+        public bool IsLoaded => _bundles != null;
 
         private const string BundleType = "bundle";
+        private const string MissingType = "Missing";
 
         private readonly Dictionary<int, BundleViewerTreeItem> _itemCacheMap = new();
-        private readonly Dictionary<string, BundleViewerTreeItem> _bundlePathCacheMap = new();
         private int _idGenerator = 1;
         private int _sizeSortedAscendingType = 0;
-        private ResCollector _collector;
+        private BundleInfo[] _bundles;
+        private IReadOnlyDictionary<string, string> _sourcePaths;
 
         public BundleViewerTreeView(TreeViewState state)
             : base(state, CreateHeader())
         {
             multiColumnHeader.sortingChanged += OnHeaderSortingChanged;
-            EditorApplication.delayCall += Reload;
+        }
+
+        public void Refresh()
+        {
+            (_bundles, _sourcePaths) = ResCollector.Collect();
+            Reload();
         }
 
         private static MultiColumnHeader CreateHeader()
@@ -69,58 +72,39 @@ namespace LiteQuark.Editor.BundleViewer
         {
             var root = new TreeViewItem { id = 0, depth = -1, displayName = "Root" };
             _idGenerator = 1;
+            _itemCacheMap.Clear();
 
-            _collector = new ResCollector();
-            var packInfo = _collector.GetVersionPackInfo(PlayerSettings.bundleVersion, EditorUserBuildSettings.activeBuildTarget, false, false);
-
-            var items = CombineMode ? BuildWithCombineMode(packInfo) : BuildWithNormalMode(packInfo);
+            var items = CombineMode ? BuildWithCombineMode() : BuildWithNormalMode();
             BundleViewerUtils.SortTreeItemList(items, _sizeSortedAscendingType);
 
             SetupParentsAndChildrenFromDepths(root, items);
 
-            IsLoaded = true;
             return root;
         }
 
-        private List<TreeViewItem> BuildWithNormalMode(VersionPackInfo packInfo)
+        private List<TreeViewItem> BuildWithNormalMode()
         {
             var items = new List<TreeViewItem>();
-            _itemCacheMap.Clear();
-            _bundlePathCacheMap.Clear();
 
-            foreach (var bundle in packInfo.BundleList)
+            foreach (var bundle in _bundles)
             {
                 var bundleItem = CreateBundleItem(bundle.BundlePath, $"{Path.GetFileNameWithoutExtension(bundle.BundlePath)}({bundle.AssetList.Length})", 0);
                 items.Add(bundleItem);
                 _itemCacheMap.Add(bundleItem.id, bundleItem);
-                _bundlePathCacheMap.Add(bundle.BundlePath, bundleItem);
 
-                var totalSize = 0L;
-                foreach (var assetPath in bundle.AssetList)
-                {
-                    var assetItem = CreateAssetItem(assetPath, bundleItem.depth + 1);
-                    totalSize += assetItem.Size;
-                    bundleItem.AddChild(assetItem);
-                    _itemCacheMap.Add(assetItem.id, assetItem);
-                }
-                bundleItem.Size = totalSize;
-                bundleItem.DependencyList = bundle.DependencyList;
-
-                BundleViewerUtils.SortTreeItemList(bundleItem.children, _sizeSortedAscendingType);
+                AddAssets(bundleItem, bundle);
             }
 
             return items;
         }
 
-        private List<TreeViewItem> BuildWithCombineMode(VersionPackInfo packInfo)
+        private List<TreeViewItem> BuildWithCombineMode()
         {
             var items = new List<TreeViewItem>();
-            _itemCacheMap.Clear();
-            _bundlePathCacheMap.Clear();
 
             var treeDict = new Dictionary<string, BundleViewerTreeItem>();
 
-            foreach (var bundle in packInfo.BundleList)
+            foreach (var bundle in _bundles)
             {
                 var bundleItem = default(BundleViewerTreeItem);
                 var subPaths = bundle.BundlePath.Split(PathUtils.DirectorySeparatorChar);
@@ -151,30 +135,30 @@ namespace LiteQuark.Editor.BundleViewer
                     bundleItem = item;
                 }
 
-                _bundlePathCacheMap.Add(bundle.BundlePath, bundleItem);
-
-                var totalSize = 0L;
-                foreach (var assetPath in bundle.AssetList)
-                {
-                    var assetItem = CreateAssetItem(assetPath, bundleItem.depth + 1);
-                    totalSize += assetItem.Size;
-                    bundleItem.AddChild(assetItem);
-                    _itemCacheMap.Add(assetItem.id, assetItem);
-                }
-                bundleItem.Size = totalSize;
-                bundleItem.DependencyList = bundle.DependencyList;
-
-                BundleViewerUtils.SortTreeItemList(bundleItem.children, _sizeSortedAscendingType);
+                AddAssets(bundleItem, bundle);
 
                 var cacheItem = bundleItem.parent as BundleViewerTreeItem;
                 while (cacheItem != null)
                 {
-                    cacheItem.Size += totalSize;
+                    cacheItem.Size += bundleItem.Size;
                     cacheItem = cacheItem.parent as BundleViewerTreeItem;
                 }
             }
 
             return items;
+        }
+
+        private void AddAssets(BundleViewerTreeItem bundleItem, BundleInfo bundle)
+        {
+            foreach (var assetPath in bundle.AssetList)
+            {
+                var assetItem = CreateAssetItem(assetPath, bundleItem.depth + 1);
+                bundleItem.Size += assetItem.Size;
+                bundleItem.AddChild(assetItem);
+                _itemCacheMap.Add(assetItem.id, assetItem);
+            }
+
+            BundleViewerUtils.SortTreeItemList(bundleItem.children, _sizeSortedAscendingType);
         }
 
         private BundleViewerTreeItem CreateBundleItem(string bundlePath, string displayName, int depth)
@@ -188,7 +172,6 @@ namespace LiteQuark.Editor.BundleViewer
                 Type = BundleType,
                 Size = 0,
                 Path = bundlePath,
-                DependencyList = Array.Empty<string>(),
             };
 
             return bundleItem;
@@ -196,24 +179,19 @@ namespace LiteQuark.Editor.BundleViewer
 
         private BundleViewerTreeItem CreateAssetItem(string assetPath, int depth)
         {
-            var assetFullPath = _collector.GetAssetSourcePath(assetPath);
+            var assetFullPath = _sourcePaths[assetPath];
             var info = new FileInfo(assetFullPath);
-            if (!info.Exists)
-            {
-                Debug.LogError($"asset not exist : {assetFullPath}");
-                return null;
-            }
+            var exists = info.Exists;
 
             var assetItem = new BundleViewerTreeItem
             {
                 id = _idGenerator++,
-                displayName = Path.GetFileNameWithoutExtension(assetPath),
+                displayName = Path.GetFileNameWithoutExtension(assetFullPath),
                 depth = depth,
-                TypeIcon = AssetDatabase.GetCachedIcon(assetFullPath),
-                Type = Path.GetExtension(assetPath).TrimStart('.'),
-                Size = info.Length,
+                TypeIcon = exists ? AssetDatabase.GetCachedIcon(assetFullPath) : null,
+                Type = exists ? Path.GetExtension(assetPath).TrimStart('.') : MissingType,
+                Size = exists ? info.Length : 0,
                 Path = assetFullPath,
-                DependencyList = Array.Empty<string>(),
             };
 
             return assetItem;
@@ -277,29 +255,14 @@ namespace LiteQuark.Editor.BundleViewer
         {
             base.SelectionChanged(selectedIds);
 
-            if (selectedIds.Count == 1 && _itemCacheMap.TryGetValue(selectedIds[0], out var item))
+            if (selectedIds.Count == 1 && Event.current.alt && _itemCacheMap.TryGetValue(selectedIds[0], out var item))
             {
-                OnItemSelectionChanged?.Invoke(item);
-
-                if (Event.current.alt)
+                var targetPath = FindFirstAssetPath(item);
+                if (!string.IsNullOrEmpty(targetPath))
                 {
-                    var targetPath = item.Type == BundleType ? FindFirstAssetPath(item) : item.Path;
-                    if (!string.IsNullOrEmpty(targetPath))
-                    {
-                        if (item.Type == BundleType)
-                        {
-                            targetPath = PathUtils.GetParentPath(targetPath);
-                        }
-
-                        LiteEditorUtils.Ping(targetPath);
-                    }
+                    LiteEditorUtils.Ping(item.Type == BundleType ? PathUtils.GetParentPath(targetPath) : targetPath);
                 }
             }
-        }
-
-        public BundleViewerTreeItem GetDependencyTreeItem(string path)
-        {
-            return _bundlePathCacheMap.GetValueOrDefault(path);
         }
 
         private static string FindFirstAssetPath(TreeViewItem item)
@@ -307,7 +270,7 @@ namespace LiteQuark.Editor.BundleViewer
             if (item is BundleViewerTreeItem assetItem &&
                 assetItem.Type != BundleType)
             {
-                return assetItem.Path;
+                return assetItem.Type == MissingType ? null : assetItem.Path;
             }
 
             if (item.children != null)

@@ -29,10 +29,11 @@ namespace LiteQuark.Editor
 
         private static (VersionPackInfo PackInfo, IReadOnlyDictionary<string, string> AssetSourcePaths) Collect()
         {
-            var collector = new ResCollector();
+            var (bundles, sourcePaths) = ResCollector.Collect();
             // 模拟保留逻辑 Bundle 路径，不依赖构建后才有的 Hash。
-            var pack = collector.GetVersionPackInfo(AppUtils.GetVersion(), EditorUserBuildSettings.activeBuildTarget, false, false);
-            return (pack, collector.GetAssetSourcePathsSnapshot());
+            var pack = new VersionPackInfo(AppUtils.GetVersion(), EditorUserBuildSettings.activeBuildTarget.ToString(),
+                false, false, bundles);
+            return (pack, sourcePaths);
         }
     }
 }

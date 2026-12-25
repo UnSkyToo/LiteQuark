@@ -1,27 +1,34 @@
 using UnityEditor.IMGUI.Controls;
-using UnityEngine;
 using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
-    internal class ProfilerTreeItem : TreeViewItem
+    internal sealed class ProfilerTreeItem : TreeViewItem
     {
-        public AssetLoadEventType LoadType { get; set; }
-        public AssetLoadEventSource LoadSource { get; set; }
-        public string Path { get; set; }
-        public float Duration { get; set; }
-        public long Size { get; set; }
+        public ProfilerSession Session { get; }
+        public ProfilerRecord Record { get; }
+        public long SessionId => Session?.SessionId ?? 0;
+        public long RecordId => Record?.RecordId ?? 0;
+        public string Path => Record?.DisplayPath ?? Session.RequestPath;
+        public float Duration => Record == null ? Session.TotalDuration : new ProfilerRecordInterval(Record, Session).Duration;
+        public long Size => Record?.Size ?? Session.TotalSize;
+        public AssetLoadEventType LoadType => Record?.Type ?? AssetLoadEventType.Session;
+        public AssetLoadEventSource LoadSource => Record?.Source ?? AssetLoadEventSource.Unknown;
+        public ProfilerSessionState State => Record == null ? Session.State :
+            Record.IsSuccess ? ProfilerSessionState.Succeeded : ProfilerSessionState.Failed;
 
-        public bool IsSuccess { get; set; }
-        public long Timestamp { get; set; }
-        public long RecordId { get; set; }
-        public long SessionId { get; set; }
-        public string[] Dependencies { get; set; }
-        public Texture TypeIcon { get; set; }
+        // 普通记录从平铺切换为依赖树后仍是同一行，只有重复引用需要区分父节点。
+        public (long Session, long Record, long SharedParent) Key => (SessionId, RecordId, _sharedParentId);
+        private readonly long _sharedParentId;
 
-        public ProfilerTreeItem()
+        public ProfilerTreeItem(ProfilerSession session, ProfilerRecord record, long sharedParentId = 0)
         {
-            Dependencies = System.Array.Empty<string>();
+            Session = session;
+            Record = record;
+            _sharedParentId = sharedParentId;
+            displayName = PathUtils.GetFileName(Path);
+            if (Record == null) displayName = $"[{SessionId}] {displayName}";
+            if (sharedParentId != 0) displayName += $" [Shared #{RecordId}]";
         }
     }
 }

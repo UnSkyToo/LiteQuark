@@ -1,149 +1,103 @@
 using System;
 using System.Collections.Generic;
 using LiteQuark.Runtime;
-using UnityEngine.Pool;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
-    /// <summary>
-    /// Record 存储管理器
-    /// 负责 Record 的存储、查询和生命周期管理
-    /// </summary>
     internal sealed class ProfilerRecordStore
     {
-        public const int DefaultMaxCount = 1000;
-        public const int DefaultPoolSize = 100;
+        private sealed class PendingRecord
+        {
+            public ProfilerRecord Record;
+            public object InitialOwner;
+            private HashSet<ProfilerSession> _waitingSessions = new();
+            private List<PendingRecord> _children;
 
-        public int MaxCount { get; set; } = DefaultMaxCount;
+            public void AddDependency(PendingRecord child)
+            {
+                // 引用本轮操作。即使同一个 Cache 已重试，也不会把旧的等待关系转给新记录。
+                (_children ??= new List<PendingRecord>()).Add(child);
+                Record.AddDependency(child.Record.RecordId);
+                foreach (var session in _waitingSessions) child.Subscribe(session);
+            }
 
-        public event Action<ProfilerRecord> OnRecordAdded;
+            public void Subscribe(ProfilerSession session)
+            {
+                // 已结束的子操作不再接受晚加入的请求。共享操作只向同一会话交付一次。
+                if (_waitingSessions == null || !_waitingSessions.Add(session) || _children == null) return;
+                foreach (var child in _children) child.Subscribe(session);
+            }
+
+            public void Complete(AssetLoadEventArgs args, long timestamp)
+            {
+                Record.Complete(args, timestamp);
+                foreach (var session in _waitingSessions) session.AddRecord(Record);
+                _waitingSessions = null;
+                _children = null;
+            }
+        }
 
         private readonly List<ProfilerRecord> _records = new();
-        private readonly Dictionary<long, ProfilerRecord> _recordMap = new();
+        private readonly Dictionary<object, PendingRecord> _pending = new();
 
-        // Pending 记录（等待 End 事件）
-        private readonly Dictionary<string, ProfilerRecord> _pendingBundleRecords = new();
-        private readonly Dictionary<string, ProfilerRecord> _pendingAssetRecords = new();
-        private readonly Dictionary<string, ProfilerRecord> _pendingSceneRecords = new();
+        public int MaxCount { get; set; } = 1000;
 
-        private readonly ObjectPool<ProfilerRecord> _pool;
-        private long _idCounter;
-
-        public ProfilerRecordStore(int poolSize = DefaultPoolSize)
+        public void Link(AssetLoadEventArgs args, ProfilerSessionStore sessions)
         {
-            _pool = new ObjectPool<ProfilerRecord>(
-                createFunc: () => new ProfilerRecord(),
-                actionOnGet: r => r.Reset(),
-                actionOnRelease: r => r.Reset(),
-                maxSize: poolSize
-            );
-        }
-
-        /// <summary>
-        /// 创建 Bundle 的 Pending 记录
-        /// </summary>
-        public ProfilerRecord CreatePendingBundle(string bundlePath, AssetLoadEventSource source, string[] dependencies, long timestamp)
-        {
-            if (_pendingBundleRecords.ContainsKey(bundlePath)) return null;
-
-            var record = _pool.Get();
-            record.RecordId = ++_idCounter;
-            record.BundlePath = bundlePath;
-            record.Type = AssetLoadEventType.Bundle;
-            record.Source = source;
-            record.Dependencies = dependencies;
-            record.StartTimestamp = timestamp;
-
-            _pendingBundleRecords[bundlePath] = record;
-            return record;
-        }
-
-        public bool HasPendingBundle(string bundlePath)
-        {
-            return _pendingBundleRecords.ContainsKey(bundlePath);
-        }
-
-        /// <summary>
-        /// 完成 Bundle 记录
-        /// </summary>
-        public ProfilerRecord CompletePendingBundle(string bundlePath, bool isSuccess, long fileSize, string errorMessage, long timestamp)
-        {
-            if (!_pendingBundleRecords.TryGetValue(bundlePath, out var record)) return null;
-            _pendingBundleRecords.Remove(bundlePath);
-
-            record.EndTimestamp = timestamp;
-            record.IsSuccess = isSuccess;
-            record.Size = fileSize;
-            record.ErrorMessage = errorMessage;
-
-            Add(record);
-            return record;
-        }
-
-        /// <summary>
-        /// 创建 Asset/Scene 的 Pending 记录
-        /// </summary>
-        public ProfilerRecord CreatePendingAssetOrScene(AssetLoadEventType type, string assetPath, Type assetType, string bundlePath, AssetLoadEventSource source, long timestamp)
-        {
-            var pendingRecords = type == AssetLoadEventType.Asset ? _pendingAssetRecords : _pendingSceneRecords;
-            var key = $"{bundlePath}|{assetPath}|{assetType}";
-
-            if (pendingRecords.ContainsKey(key)) return null;
-
-            var record = _pool.Get();
-            record.RecordId = ++_idCounter;
-            record.AssetPath = assetPath;
-            record.AssetType = assetType;
-            record.BundlePath = bundlePath;
-            record.Type = type;
-            record.Source = source;
-            record.StartTimestamp = timestamp;
-
-            pendingRecords[key] = record;
-            return record;
-        }
-
-        /// <summary>
-        /// 完成 Asset/Scene 记录
-        /// </summary>
-        public ProfilerRecord CompletePendingAssetOrScene(AssetLoadEventType type, string assetPath, Type assetType, string bundlePath, bool isSuccess, string errorMessage, bool isCached, long timestamp)
-        {
-            var pendingRecords = type == AssetLoadEventType.Asset ? _pendingAssetRecords : _pendingSceneRecords;
-            var key = $"{bundlePath}|{assetPath}|{assetType}";
-
-            if (!pendingRecords.TryGetValue(key, out var record)) return null;
-            pendingRecords.Remove(key);
-
-            record.EndTimestamp = timestamp;
-            record.IsSuccess = isSuccess;
-            record.ErrorMessage = errorMessage;
-            if (isCached)
+            if (!_pending.TryGetValue(args.Target, out var pending))
             {
-                record.Source = AssetLoadEventSource.Cached;
+                // 首次加载和缓存命中时，Link 先于 Begin。中途开启录制时可能只收到 Link 和 End。
+                _pending.Add(args.Target, new PendingRecord { InitialOwner = args.Owner });
+            }
+            else if (pending.Record != null)
+            {
+                Attach(args.Owner, pending, sessions);
+            }
+        }
+
+        public void Begin(AssetLoadEventArgs args, long id, long timestamp, ProfilerSessionStore sessions)
+        {
+            if (!_pending.TryGetValue(args.Target, out var pending))
+            {
+                pending = new PendingRecord();
+                _pending.Add(args.Target, pending);
             }
 
-            Add(record);
-            return record;
+            pending.Record = new ProfilerRecord(args, id, timestamp);
+            if (pending.InitialOwner == null) return;
+            var owner = pending.InitialOwner;
+            pending.InitialOwner = null;
+            Attach(owner, pending, sessions);
         }
 
-        /// <summary>
-        /// 添加记录并触发事件
-        /// </summary>
-        private void Add(ProfilerRecord record)
+        private void Attach(object owner, PendingRecord pending, ProfilerSessionStore sessions)
         {
-            _records.Add(record);
-            _recordMap[record.RecordId] = record;
-
-            // 清理旧记录
-            while (_records.Count > MaxCount)
+            var session = sessions.GetActive(owner);
+            if (session != null)
             {
-                var oldRecord = _records[0];
-                _records.RemoveAt(0);
-                _recordMap.Remove(oldRecord.RecordId);
-                _pool.Release(oldRecord);
+                if (pending.Record.Type == AssetLoadEventType.Bundle) session.MainBundleRecordId = pending.Record.RecordId;
+                pending.Subscribe(session);
             }
+            else if (pending.Record.Type == AssetLoadEventType.Bundle && _pending.TryGetValue(owner, out var parent) && parent.Record != null)
+            {
+                parent.AddDependency(pending);
+            }
+        }
 
-            OnRecordAdded?.Invoke(record);
+        public void Complete(AssetLoadEventArgs args, long timestamp)
+        {
+            if (!_pending.Remove(args.Target, out var pending) || pending.Record == null) return;
+            pending.Complete(args, timestamp);
+            _records.Add(pending.Record);
+            if (_records.Count > MaxCount)
+            {
+                _records.RemoveRange(0, _records.Count - MaxCount);
+            }
+        }
+
+        public void DiscardUnstarted(object target)
+        {
+            if (_pending.TryGetValue(target, out var pending) && pending.Record == null) _pending.Remove(target);
         }
 
         /// <summary>
@@ -205,12 +159,15 @@ namespace LiteQuark.Editor.LoadProfiler
             {
                 stats.TotalRecordCount++;
                 stats.TotalDuration += record.Duration;
-                stats.TotalSize += record.Size;
 
                 switch (record.Type)
                 {
                     case AssetLoadEventType.Bundle:
                         stats.BundleCount++;
+                        if (record.IsSuccess && record.Source != AssetLoadEventSource.Cached)
+                        {
+                            stats.TotalSize += record.Size;
+                        }
                         stats.BundleTotalDuration += record.Duration;
                         switch (record.Source)
                         {
@@ -253,22 +210,13 @@ namespace LiteQuark.Editor.LoadProfiler
         /// </summary>
         public void Clear()
         {
-            foreach (var record in _records) _pool.Release(record);
             _records.Clear();
-            _recordMap.Clear();
-            _pendingBundleRecords.Clear();
-            _pendingAssetRecords.Clear();
-            _pendingSceneRecords.Clear();
+            ClearPending();
         }
 
         /// <summary>
         /// 清空 Pending 记录（禁用时调用）
         /// </summary>
-        public void ClearPending()
-        {
-            _pendingBundleRecords.Clear();
-            _pendingAssetRecords.Clear();
-            _pendingSceneRecords.Clear();
-        }
+        public void ClearPending() => _pending.Clear();
     }
 }

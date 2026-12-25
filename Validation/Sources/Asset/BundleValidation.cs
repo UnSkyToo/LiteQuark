@@ -149,12 +149,20 @@ namespace LiteQuark.Editor
                     new BundleInfo(1, "text.ab", new[] { TextPath, SecondTextPath, "assets/__session_validation/missing.txt" }, null),
                     new BundleInfo(2, "b.ab", new[] { MaterialPath }, null),
                     new BundleInfo(3, "a.ab", new[] { PrefabPath }, new[] { "b.ab" }),
-                    new BundleInfo(4, "c.ab", new[] { "assets/__session_validation/c.prefab" }, new[] { "b.ab" }),
+                    new BundleInfo(4, "c.ab", new[] { SecondPrefabPath }, new[] { "b.ab" }),
                     new BundleInfo(5, "scene.ab", new[] { ScenePath, "assets/__session_validation/nonexistent_scene.unity" }, new[] { "b.ab" }),
                     new BundleInfo(6, "audio.ab", new[] { AudioPath }, null),
                     new BundleInfo(7, "effect.ab", new[] { EffectPath }, null),
-                    new BundleInfo(8, "config.ab", new[] { BinaryConfigPath }, null)
+                    new BundleInfo(8, "config.ab", new[] { BinaryConfigPath }, null),
+                    new BundleInfo(9, "spawn.ab", new[] { SpawnPath }, new[] { "a.ab", "c.ab" }),
+                    new BundleInfo(10, "prefab-first.ab", new[] { PrefabFirstPath }, new[] { "a.ab", "b.ab" }),
+                    new BundleInfo(11, "material-first.ab", new[] { MaterialFirstPath }, new[] { "b.ab", "c.ab" })
                 });
+                foreach (var bundle in pack.BundleList)
+                {
+                    var file = new FileInfo(Path.Combine(BundleFolder, bundle.BundlePath));
+                    if (file.Exists) bundle.Size = file.Length;
+                }
                 pack.Initialize();
                 Set(Provider, "_packInfo", pack);
                 Set(Provider, "_bundleLoader", new AssetBundleLoader(Locater, pack, concurrency));

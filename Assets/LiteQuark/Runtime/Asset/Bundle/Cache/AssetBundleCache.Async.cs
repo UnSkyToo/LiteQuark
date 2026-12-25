@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using UnityEngine.Pool;
 using UnityEngine.SceneManagement;
 
 namespace LiteQuark.Runtime
@@ -15,18 +17,29 @@ namespace LiteQuark.Runtime
                 return 0.5f + 0.5f * progress;
             }
 
-            var total = GetOwnBundleProgress();
+            // 只在读取进度时展开依赖图，共享包按一次物理加载计入进度。
+            using var _ = HashSetPool<AssetBundleCache>.Get(out var visited);
+            var total = SumBundleProgress(visited);
+            return 0.5f * total / visited.Count;
+        }
+
+        private float SumBundleProgress(HashSet<AssetBundleCache> visited)
+        {
+            if (!visited.Add(this))
+            {
+                return 0f;
+            }
+
+            var total = Bundle != null ? 1f : _manager.GetBundleProgress(BundlePath);
             foreach (var dependency in DependencyList)
             {
                 if (_manager.TryGetBundleCache(dependency, out var cache))
                 {
-                    total += cache.GetOwnBundleProgress();
+                    total += cache.SumBundleProgress(visited);
                 }
             }
-            return 0.5f * total / (DependencyList.Length + 1);
+            return total;
         }
-
-        private float GetOwnBundleProgress() => Bundle != null ? 1f : _manager.GetBundleProgress(BundlePath);
 
         public void LoadAssetAsync<T>(string assetKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<T>>> callback) where T : UnityEngine.Object
         {
@@ -40,21 +53,22 @@ namespace LiteQuark.Runtime
             var cache = GetOrCreateAssetCache(assetKey, assetType);
             var requestLease = cache.AcquireLease<T>();
 
-            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Session, assetKey, assetType, BundlePath);
-
+            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Session, requestLease, assetKey, assetType, BundlePath);
+            AssetLoadEventDispatcher.DispatchLink(AssetLoadEventType.Bundle, requestLease, this);
             LoadBundleAsync(priority, bundleResult =>
             {
                 if (!bundleResult.Succeeded)
                 {
-                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, assetKey, assetType, BundlePath, false, errorMessage: "Bundle load failed");
+                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, requestLease, false);
                     requestLease.Dispose();
                     LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(bundleResult.Error));
                     return;
                 }
 
+                AssetLoadEventDispatcher.DispatchLink(AssetLoadEventType.Asset, requestLease, cache);
                 cache.LoadAssetAsync(requestLease, result =>
                 {
-                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, assetKey, assetType, BundlePath, result.Succeeded, errorMessage: result.Succeeded ? null : "Asset load failed");
+                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, requestLease, result.Succeeded);
                     LiteUtils.SafeInvoke(callback, result);
                 });
             });
@@ -68,20 +82,19 @@ namespace LiteQuark.Runtime
                 return;
             }
 
-            var assetType = typeof(Scene);
             if (!TryCreateSceneCache(sceneKey, out var cache))
             {
                 LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(sceneKey, "Scene path is already in use")));
                 return;
             }
 
-            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Session, sceneKey, assetType, BundlePath);
-
+            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Session, cache, sceneKey, typeof(Scene), BundlePath);
+            AssetLoadEventDispatcher.DispatchLink(AssetLoadEventType.Bundle, cache, this);
             LoadBundleAsync(priority, bundleResult =>
             {
                 if (!bundleResult.Succeeded)
                 {
-                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, sceneKey, assetType, BundlePath, false, errorMessage: "Bundle load failed");
+                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, false);
                     cache.CompleteUnload();
                     LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(bundleResult.Error));
                     return;
@@ -89,15 +102,16 @@ namespace LiteQuark.Runtime
 
                 if (!TryGetSceneLoadPath(sceneKey, out var loadPath, out var pathError))
                 {
-                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, sceneKey, assetType, BundlePath, false, errorMessage: pathError.Message);
+                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, false);
                     cache.CompleteUnload();
                     LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(pathError));
                     return;
                 }
 
+                AssetLoadEventDispatcher.DispatchLink(AssetLoadEventType.Scene, cache, cache);
                 cache.LoadSceneAsync(Bundle, loadPath, result =>
                 {
-                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, sceneKey, assetType, BundlePath, result.Succeeded, errorMessage: result.Succeeded ? null : "Scene load failed");
+                    AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, result.Succeeded);
                     LiteUtils.SafeInvoke(callback, result);
                 });
             });
@@ -113,9 +127,8 @@ namespace LiteQuark.Runtime
 
             if (IsLoaded)
             {
-                AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Bundle, string.Empty, null, BundlePath, DependencyList, isCached: true);
-                AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Bundle, string.Empty, null, BundlePath, true, FileSize, isCached: true);
-
+                AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Bundle, this, bundlePath: BundlePath, dependencies: DependencyList, isCached: true);
+                AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Bundle, this, true, FileSize);
                 LiteUtils.SafeInvoke(callback, AssetLoadResult<IBundleResource>.Success(Bundle));
                 return;
             }
@@ -131,9 +144,8 @@ namespace LiteQuark.Runtime
             _loadPriority = priority;
             Stage = AssetCacheStage.Loading;
 
-            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Bundle, string.Empty, null, BundlePath, DependencyList);
-
             var dependencies = DependencyList;
+            AssetLoadEventDispatcher.DispatchBegin(AssetLoadEventType.Bundle, this, bundlePath: BundlePath, dependencies: dependencies);
             AssetError firstError = null;
             // 汇合只记录完成状态；主包由 Cache 持有，不再暂存在汇合结果中。
             var acg = new AsyncCompletionGroup(dependencies.Length + 1,
@@ -151,6 +163,7 @@ namespace LiteQuark.Runtime
                 }
 
                 _dependencyLeases.Add(dependencyCache.AcquireLease());
+                AssetLoadEventDispatcher.DispatchLink(AssetLoadEventType.Bundle, this, dependencyCache);
                 dependencyCache.LoadBundleAsync(_loadPriority, result =>
                 {
                     firstError ??= result.Error;
@@ -196,10 +209,10 @@ namespace LiteQuark.Runtime
             var result = isLoaded
                 ? AssetLoadResult<IBundleResource>.Success(Bundle)
                 : AssetLoadResult<IBundleResource>.Failure(error);
-            var callbacks = new System.Collections.Generic.List<Action<AssetLoadResult<IBundleResource>>>(_bundleLoaderCallbackList);
+            var callbacks = new List<Action<AssetLoadResult<IBundleResource>>>(_bundleLoaderCallbackList);
             _bundleLoaderCallbackList.Clear();
 
-            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Bundle, string.Empty, null, BundlePath, isLoaded, FileSize, errorMessage: isLoaded ? null : "Bundle load failed");
+            AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Bundle, this, isLoaded, FileSize, isLoaded ? "" : "Bundle load failed");
 
             foreach (var loader in callbacks)
             {

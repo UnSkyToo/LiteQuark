@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEngine;
+using static System.FormattableString;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
@@ -12,7 +13,7 @@ namespace LiteQuark.Editor.LoadProfiler
         {
             var sb = new StringBuilder();
             sb.AppendLine("{");
-            sb.AppendLine("  \"exportTime\": \"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\",");
+            sb.AppendLine("  \"exportTime\": \"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "\",");
             sb.AppendLine("  \"sessions\": [");
 
             for (var i = 0; i < sessions.Count; i++)
@@ -21,11 +22,20 @@ namespace LiteQuark.Editor.LoadProfiler
                 sb.AppendLine("    {");
                 sb.AppendLine($"      \"sessionId\": {session.SessionId},");
                 sb.AppendLine($"      \"requestPath\": \"{EscapeJson(session.RequestPath)}\",");
-                sb.AppendLine($"      \"totalDuration\": {session.TotalDuration:F2},");
+                sb.AppendLine($"      \"assetType\": \"{EscapeJson(session.AssetType?.FullName)}\",");
+                sb.AppendLine($"      \"mainBundleRecordId\": {session.MainBundleRecordId},");
+                sb.AppendLine(Invariant($"      \"totalDuration\": {session.TotalDuration:F2},"));
                 sb.AppendLine($"      \"bundleCount\": {session.BundleCount},");
                 sb.AppendLine($"      \"assetCount\": {session.AssetCount},");
                 sb.AppendLine($"      \"totalSize\": {session.TotalSize},");
-                sb.AppendLine($"      \"isSuccess\": {session.IsSuccess.ToString().ToLower()},");
+                var success = session.State switch
+                {
+                    ProfilerSessionState.Succeeded => "true",
+                    ProfilerSessionState.Failed => "false",
+                    _ => "null"
+                };
+                sb.AppendLine($"      \"state\": \"{session.State}\",");
+                sb.AppendLine($"      \"isSuccess\": {success},");
                 sb.AppendLine("      \"records\": [");
 
                 for (var j = 0; j < session.Records.Count; j++)
@@ -33,13 +43,14 @@ namespace LiteQuark.Editor.LoadProfiler
                     var record = session.Records[j];
                     sb.AppendLine("        {");
                     sb.AppendLine($"          \"recordId\": {record.RecordId},");
+                    sb.AppendLine($"          \"dependencyRecordIds\": [{string.Join(",", record.DependencyRecordIds)}],");
                     sb.AppendLine($"          \"type\": \"{record.Type}\",");
                     sb.AppendLine($"          \"source\": \"{record.Source}\",");
                     sb.AppendLine($"          \"assetPath\": \"{EscapeJson(record.AssetPath)}\",");
                     sb.AppendLine($"          \"bundlePath\": \"{EscapeJson(record.BundlePath)}\",");
-                    sb.AppendLine($"          \"duration\": {record.Duration:F2},");
+                    sb.AppendLine(Invariant($"          \"duration\": {record.Duration:F2},"));
                     sb.AppendLine($"          \"size\": {record.Size},");
-                    sb.AppendLine($"          \"isSuccess\": {record.IsSuccess.ToString().ToLower()},");
+                    sb.AppendLine($"          \"isSuccess\": {record.IsSuccess.ToString().ToLowerInvariant()},");
                     sb.AppendLine($"          \"errorMessage\": \"{EscapeJson(record.ErrorMessage)}\"");
                     sb.Append("        }");
                     if (j < session.Records.Count - 1) sb.Append(",");
@@ -62,11 +73,11 @@ namespace LiteQuark.Editor.LoadProfiler
         public static void ExportToCsv(List<ProfilerRecord> records, string filePath)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("RecordId,SessionId,Type,Source,AssetPath,BundlePath,Duration(ms),Size,IsSuccess,ErrorMessage");
+            sb.AppendLine("RecordId,Type,Source,AssetPath,BundlePath,Duration(ms),Size,IsSuccess,ErrorMessage");
 
             foreach (var record in records)
             {
-                sb.AppendLine($"{record.RecordId},{record.SessionId},{record.Type},{record.Source},\"{EscapeCsv(record.AssetPath)}\",\"{EscapeCsv(record.BundlePath)}\",{record.Duration:F2},{record.Size},{record.IsSuccess},\"{EscapeCsv(record.ErrorMessage)}\"");
+                sb.AppendLine(Invariant($"{record.RecordId},{record.Type},{record.Source},\"{EscapeCsv(record.AssetPath)}\",\"{EscapeCsv(record.BundlePath)}\",{record.Duration:F2},{record.Size},{record.IsSuccess},\"{EscapeCsv(record.ErrorMessage)}\""));
             }
 
             File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
@@ -78,13 +89,13 @@ namespace LiteQuark.Editor.LoadProfiler
             var sb = new StringBuilder();
             sb.AppendLine("Asset Load Profiler Statistics Report");
             sb.AppendLine("======================================");
-            sb.AppendLine($"Export Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            sb.AppendLine(Invariant($"Export Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}"));
             sb.AppendLine();
             sb.AppendLine("Summary");
             sb.AppendLine("-------");
             sb.AppendLine($"Total Records: {stats.TotalRecordCount}");
-            sb.AppendLine($"Total Duration: {stats.TotalDuration:F2}ms");
-            sb.AppendLine($"Total Size: {LiteEditorUtils.GetSizeString(stats.TotalSize)}");
+            sb.AppendLine(Invariant($"Total Duration: {stats.TotalDuration:F2}ms"));
+            sb.AppendLine($"Loaded File Size: {stats.TotalSize} B");
             sb.AppendLine($"Failed Count: {stats.FailedCount}");
             sb.AppendLine();
             sb.AppendLine("Bundle Statistics");
@@ -93,12 +104,12 @@ namespace LiteQuark.Editor.LoadProfiler
             sb.AppendLine($"  - Local: {stats.LocalBundleCount}");
             sb.AppendLine($"  - Remote: {stats.RemoteBundleCount}");
             sb.AppendLine($"  - Cached: {stats.CachedBundleCount}");
-            sb.AppendLine($"Average Bundle Duration: {stats.AverageBundleDuration:F2}ms");
+            sb.AppendLine(Invariant($"Average Bundle Duration: {stats.AverageBundleDuration:F2}ms"));
             sb.AppendLine();
             sb.AppendLine("Asset Statistics");
             sb.AppendLine("----------------");
             sb.AppendLine($"Total Assets: {stats.AssetCount}");
-            sb.AppendLine($"Average Asset Duration: {stats.AverageAssetDuration:F2}ms");
+            sb.AppendLine(Invariant($"Average Asset Duration: {stats.AverageAssetDuration:F2}ms"));
             sb.AppendLine();
             sb.AppendLine("Scene Statistics");
             sb.AppendLine("----------------");
@@ -111,7 +122,17 @@ namespace LiteQuark.Editor.LoadProfiler
         private static string EscapeJson(string value)
         {
             if (string.IsNullOrEmpty(value)) return string.Empty;
-            return value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r");
+            var sb = new StringBuilder(value.Length);
+            foreach (var c in value)
+            {
+                if (c < ' ') sb.Append("\\u").Append(((int)c).ToString("X4"));
+                else
+                {
+                    if (c is '"' or '\\') sb.Append('\\');
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
         }
 
         private static string EscapeCsv(string value)
@@ -138,7 +159,6 @@ namespace LiteQuark.Editor.LoadProfiler
             sb.AppendLine(".bar.asset { background: #2196f3; }");
             sb.AppendLine(".bar.scene { background: #9c27b0; }");
             sb.AppendLine(".bar.failed { background: #f44336; }");
-            sb.AppendLine(".bar.critical { border: 2px solid #ffc107; }");
             sb.AppendLine(".time-axis { height: 25px; background: #333; position: relative; }");
             sb.AppendLine(".time-tick { position: absolute; font-size: 10px; color: #888; }");
             sb.AppendLine(".legend { margin-top: 20px; }");
@@ -148,7 +168,7 @@ namespace LiteQuark.Editor.LoadProfiler
             sb.AppendLine("</style>");
             sb.AppendLine("</head><body>");
             sb.AppendLine($"<h1>Asset Load Timeline</h1>");
-            sb.AppendLine($"<p>Exported: {DateTime.Now:yyyy-MM-dd HH:mm:ss}</p>");
+            sb.AppendLine(Invariant($"<p>Exported: {DateTime.Now:yyyy-MM-dd HH:mm:ss}</p>"));
 
             foreach (var session in sessions)
             {
@@ -161,7 +181,6 @@ namespace LiteQuark.Editor.LoadProfiler
             sb.AppendLine("<span class=\"legend-item\"><span class=\"legend-color\" style=\"background:#2196f3\"></span>Asset</span>");
             sb.AppendLine("<span class=\"legend-item\"><span class=\"legend-color\" style=\"background:#9c27b0\"></span>Scene</span>");
             sb.AppendLine("<span class=\"legend-item\"><span class=\"legend-color\" style=\"background:#f44336\"></span>Failed</span>");
-            sb.AppendLine("<span class=\"legend-item\"><span class=\"legend-color\" style=\"border:2px solid #ffc107;width:8px;height:8px\"></span>Critical Path</span>");
             sb.AppendLine("</div>");
             sb.AppendLine("</body></html>");
 
@@ -171,44 +190,13 @@ namespace LiteQuark.Editor.LoadProfiler
 
         private static void ExportSessionTimeline(StringBuilder sb, ProfilerSession session)
         {
+            var group = new ProfilerTimelineLayout(session);
             var timeStart = session.RequestTimestamp;
-            var timeEnd = session.CompleteTimestamp;
-            var duration = timeEnd - timeStart;
-            if (duration <= 0) duration = 1;
-
-            // 计算行分配
-            var sortedRecords = new List<ProfilerRecord>(session.Records);
-            sortedRecords.Sort((a, b) => a.StartTimestamp.CompareTo(b.StartTimestamp));
-
-            var rowEndTimes = new List<long>();
-            var recordRows = new Dictionary<long, int>();
-
-            foreach (var record in sortedRecords)
-            {
-                var rowIndex = 0;
-                for (var i = 0; i < rowEndTimes.Count; i++)
-                {
-                    if (rowEndTimes[i] <= record.StartTimestamp)
-                    {
-                        rowIndex = i;
-                        break;
-                    }
-                    rowIndex = i + 1;
-                }
-
-                if (rowIndex >= rowEndTimes.Count)
-                    rowEndTimes.Add(record.EndTimestamp);
-                else
-                    rowEndTimes[rowIndex] = record.EndTimestamp;
-
-                recordRows[record.RecordId] = rowIndex;
-            }
-
-            var rowCount = rowEndTimes.Count;
-            var containerHeight = rowCount * 22 + 30;
+            var duration = Math.Max(1, group.EndTimestamp - timeStart);
+            var containerHeight = group.Rows.Count * 22 + 30;
 
             sb.AppendLine("<div class=\"session\">");
-            sb.AppendLine($"<div class=\"session-header\">[{session.SessionId}] {Runtime.PathUtils.GetFileName(session.RequestPath)} - {session.TotalDuration:F1}ms</div>");
+            sb.AppendLine(Invariant($"<div class=\"session-header\">[{session.SessionId}] {EscapeHtml(Runtime.PathUtils.GetFileName(session.RequestPath))} - {session.State} - {group.EndTimestamp - timeStart:F1}ms</div>"));
             sb.AppendLine($"<div class=\"timeline-container\" style=\"height:{containerHeight}px\">");
 
             // 时间轴
@@ -217,23 +205,27 @@ namespace LiteQuark.Editor.LoadProfiler
             for (var i = 0; i <= tickCount; i++)
             {
                 var percent = i * 100.0 / tickCount;
-                var time = duration * i / tickCount;
-                sb.AppendLine($"<span class=\"time-tick\" style=\"left:{percent}%\">{time:F0}ms</span>");
+                var time = (group.EndTimestamp - timeStart) * i / tickCount;
+                sb.AppendLine(Invariant($"<span class=\"time-tick\" style=\"left:{percent}%\">{time:F0}ms</span>"));
             }
             sb.AppendLine("</div>");
 
             // 记录条
-            foreach (var record in sortedRecords)
+            for (var i = 0; i < group.Rows.Count; i++)
             {
-                var left = (record.StartTimestamp - timeStart) * 100.0 / duration;
-                var width = Math.Max(0.5, (record.EndTimestamp - record.StartTimestamp) * 100.0 / duration);
-                var top = 25 + recordRows[record.RecordId] * 22;
+                var row = group.Rows[i];
+                var record = row.Record;
+                var left = (row.StartTimestamp - timeStart) * 100.0 / duration;
+                var width = Math.Max(0.5, row.Duration * 100.0 / duration);
+                left = Math.Min(left, 100.0 - width);
+                var top = 25 + i * 22;
 
-                var typeClass = record.Type.ToString().ToLower();
+                var typeClass = record.Type.ToString().ToLowerInvariant();
                 if (!record.IsSuccess) typeClass = "failed";
 
                 var name = Runtime.PathUtils.GetFileName(record.DisplayPath);
-                sb.AppendLine($"<div class=\"bar {typeClass}\" style=\"left:{left:F2}%;width:{width:F2}%;top:{top}px\" title=\"{EscapeHtml(name)}&#10;Type: {record.Type}&#10;Duration: {record.Duration:F1}ms&#10;Source: {record.Source}\">{EscapeHtml(name)}</div>");
+                var fullDuration = row.IsClipped ? Invariant($"&#10;Full Operation: {record.Duration:F1}ms") : string.Empty;
+                sb.AppendLine(Invariant($"<div class=\"bar {typeClass}\" style=\"left:{left:F2}%;width:{width:F2}%;top:{top}px\" title=\"{EscapeHtml(name)}&#10;Type: {record.Type}&#10;{row.DurationLabel}: {row.Duration:F1}ms{fullDuration}&#10;Source: {record.Source}\">{EscapeHtml(name)}</div>"));
             }
 
             sb.AppendLine("</div></div>");

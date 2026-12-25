@@ -1,29 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.IMGUI.Controls;
 using UnityEngine;
-using LiteQuark.Runtime;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
     internal class ProfilerTreeView : UnityEditor.IMGUI.Controls.TreeView
     {
-        public event Action<ProfilerTreeItem> OnItemSelectionChanged;
-        public event Action<List<ProfilerTreeItem>> OnMultipleItemsSelected;
+        public event Action<List<ProfilerTreeItem>> OnItemsSelected;
 
-        public enum ViewMode
-        {
-            Sessions,
-            Records,
-            Hotspots,
-            Timeline
-        }
-
-        public ViewMode CurrentViewMode { get; set; } = ViewMode.Sessions;
+        public ProfilerViewMode CurrentViewMode { get; set; } = ProfilerViewMode.Sessions;
 
         private readonly Dictionary<int, ProfilerTreeItem> _itemCacheMap = new();
-        private int _idGenerator = 1;
         private int _durationSortedAscendingType; // 0=default, 1=ascending, -1=descending
 
         public ProfilerTreeView(TreeViewState state)
@@ -75,7 +65,7 @@ namespace LiteQuark.Editor.LoadProfiler
                 new MultiColumnHeaderState.Column
                 {
                     headerContent = new GUIContent("Status"),
-                    width = 60,
+                    width = 90,
                     minWidth = 40,
                     canSort = false,
                 },
@@ -92,206 +82,99 @@ namespace LiteQuark.Editor.LoadProfiler
             return new MultiColumnHeader(state);
         }
 
+        public void Refresh()
+        {
+            var selected = GetSelection().Where(_itemCacheMap.ContainsKey).Select(id => _itemCacheMap[id].Key).ToArray();
+            var expanded = GetExpanded().Where(_itemCacheMap.ContainsKey).Select(id => _itemCacheMap[id].Key).ToArray();
+            Reload();
+            if (selected.Length == 0 && expanded.Length == 0) return;
+
+            var ids = _itemCacheMap.Values.ToDictionary(item => item.Key, item => item.id);
+            SetExpanded(expanded.Where(ids.ContainsKey).Select(key => ids[key]).ToArray());
+            SetSelection(selected.Where(ids.ContainsKey).Select(key => ids[key]).ToArray());
+        }
+
         protected override TreeViewItem BuildRoot()
         {
             var root = new TreeViewItem { id = 0, depth = -1, displayName = "Root" };
-            _idGenerator = 1;
             _itemCacheMap.Clear();
-
             var items = new List<TreeViewItem>();
-
-            if (!Application.isPlaying)
+            if (Application.isPlaying)
             {
-                SetupParentsAndChildrenFromDepths(root, items);
-                return root;
+                if (CurrentViewMode == ProfilerViewMode.Sessions)
+                {
+                    BuildSessionView(items);
+                }
+                else
+                {
+                    var hotspots = CurrentViewMode == ProfilerViewMode.Hotspots;
+                    var records = hotspots ? ProfilerCore.Instance.GetHotspotRecords(50) : ProfilerCore.Instance.GetRecentRecords(500);
+                    if (!hotspots && _durationSortedAscendingType == 0) records.Reverse();
+                    foreach (var record in records) items.Add(CreateItem(null, record));
+                    if (!hotspots) SortByDuration(items);
+                }
             }
-
-            switch (CurrentViewMode)
-            {
-                case ViewMode.Sessions:
-                    items = BuildSessionView();
-                    break;
-                case ViewMode.Records:
-                    items = BuildRecordView();
-                    break;
-                case ViewMode.Hotspots:
-                    items = BuildHotspotView();
-                    break;
-            }
-
             SetupParentsAndChildrenFromDepths(root, items);
             return root;
         }
 
-        private List<TreeViewItem> BuildSessionView()
+        private ProfilerTreeItem CreateItem(ProfilerSession session, ProfilerRecord record, ProfilerTreeItem parent = null, bool shared = false)
         {
-            var items = new List<TreeViewItem>();
-            var sessions = ProfilerCore.Instance.GetRecentSessions(100);
-
-            // 根据排序设置对 Sessions 排序
-            if (_durationSortedAscendingType != 0)
+            var item = new ProfilerTreeItem(session, record, shared ? parent.RecordId : 0)
             {
-                sessions.Sort((a, b) => _durationSortedAscendingType * a.TotalDuration.CompareTo(b.TotalDuration));
-            }
+                id = _itemCacheMap.Count + 1,
+                depth = parent == null ? 0 : parent.depth + 1
+            };
+            parent?.AddChild(item);
+            _itemCacheMap.Add(item.id, item);
+            return item;
+        }
+
+        private void SortByDuration(List<TreeViewItem> items)
+        {
+            if (_durationSortedAscendingType == 0 || items == null) return;
+            items.Sort((a, b) => _durationSortedAscendingType *
+                ((ProfilerTreeItem)a).Duration.CompareTo(((ProfilerTreeItem)b).Duration));
+        }
+
+        private void BuildSessionView(List<TreeViewItem> items)
+        {
+            var sessions = ProfilerCore.Instance.GetAllSessions();
+            if (_durationSortedAscendingType == 0) sessions.Reverse();
             else
             {
-                // 默认按时间倒序（最新的在前）
-                sessions.Reverse();
+                // 一次排序对所有进行中的请求使用同一时刻。
+                var now = ProfilerCore.Timestamp;
+                long Duration(ProfilerSession session) => (session.State == ProfilerSessionState.Pending
+                    ? now : session.EndTimestamp) - session.RequestTimestamp;
+                sessions.Sort((a, b) => _durationSortedAscendingType * Duration(a).CompareTo(Duration(b)));
             }
 
             foreach (var session in sessions)
             {
-                var sessionItem = new ProfilerTreeItem
-                {
-                    id = _idGenerator++,
-                    displayName = $"[{session.SessionId}] {PathUtils.GetFileName(session.RequestPath)}",
-                    depth = 0,
-                    Path = session.RequestPath,
-                    Duration = session.TotalDuration,
-                    Size = session.TotalSize,
-                    IsSuccess = session.IsSuccess,
-                    SessionId = session.SessionId,
-                    LoadType = AssetLoadEventType.Session,
-                    LoadSource = AssetLoadEventSource.Unknown,
-                };
+                var sessionItem = CreateItem(session, null);
                 items.Add(sessionItem);
-                _itemCacheMap[sessionItem.id] = sessionItem;
 
-                // Use dependency tree if available, otherwise fall back to flat records list
-                if (session.DependencyTree != null && session.DependencyTree.Children.Count > 0)
+                var tree = session.DependencyTree;
+                if (tree != null && tree.Children.Count > 0)
                 {
-                    AddDependencyNodeChildren(sessionItem, session.DependencyTree, session.Records);
+                    AddDependencyNodeChildren(sessionItem, tree);
+                    continue;
                 }
-                else
-                {
-                    // Fallback: Add records as flat children (sorted by duration if needed)
-                    var recordsToAdd = new List<ProfilerRecord>(session.Records);
-                    if (_durationSortedAscendingType != 0)
-                    {
-                        recordsToAdd.Sort((a, b) => _durationSortedAscendingType * a.Duration.CompareTo(b.Duration));
-                    }
-                    foreach (var record in recordsToAdd)
-                    {
-                        var recordItem = CreateRecordItem(record, 1);
-                        sessionItem.AddChild(recordItem);
-                        _itemCacheMap[recordItem.id] = recordItem;
-                    }
-                }
-            }
 
-            return items;
-        }
-
-        private void AddDependencyNodeChildren(ProfilerTreeItem parent, ProfilerDependencyNode node, List<ProfilerRecord> records)
-        {
-            // 对子节点按 Duration 排序（如果需要）
-            var children = new List<ProfilerDependencyNode>(node.Children);
-            if (_durationSortedAscendingType != 0)
-            {
-                children.Sort((a, b) => _durationSortedAscendingType * a.Duration.CompareTo(b.Duration));
-            }
-
-            foreach (var child in children)
-            {
-                var record = child.Record;
-
-                var childItem = new ProfilerTreeItem
-                {
-                    id = _idGenerator++,
-                    displayName = PathUtils.GetFileName(child.Path),
-                    depth = parent.depth + 1,
-                    Path = child.Path,
-                    Duration = child.Duration,
-                    Size = child.Size,
-                    IsSuccess = child.IsSuccess,
-                    RecordId = child.RecordId,
-                    SessionId = parent.SessionId,
-                    LoadType = child.Type,
-                    LoadSource = child.Source,
-                    Dependencies = record?.Dependencies,
-                    Timestamp = record?.StartTimestamp ?? 0,
-                };
-
-                parent.AddChild(childItem);
-                _itemCacheMap[childItem.id] = childItem;
-
-                // Recursively add children
-                if (child.Children.Count > 0)
-                {
-                    AddDependencyNodeChildren(childItem, child, records);
-                }
+                foreach (var record in session.Records) CreateItem(session, record, sessionItem);
+                SortByDuration(sessionItem.children);
             }
         }
 
-        private List<TreeViewItem> BuildRecordView()
+        private void AddDependencyNodeChildren(ProfilerTreeItem parent, ProfilerDependencyNode node)
         {
-            var items = new List<TreeViewItem>();
-            var records = ProfilerCore.Instance.GetRecentRecords(500);
-
-            // Apply sorting if duration column is sorted
-            if (_durationSortedAscendingType != 0)
+            foreach (var child in node.Children)
             {
-                records.Sort((a, b) => _durationSortedAscendingType * a.Duration.CompareTo(b.Duration));
+                var item = CreateItem(parent.Session, child.Record, parent, child.IsShared);
+                if (child.Children.Count > 0) AddDependencyNodeChildren(item, child);
             }
-            else
-            {
-                // Default: newest first
-                for (var i = records.Count - 1; i >= 0; i--)
-                {
-                    var recordItem = CreateRecordItem(records[i], 0);
-                    items.Add(recordItem);
-                    _itemCacheMap[recordItem.id] = recordItem;
-                }
-                return items;
-            }
-
-            foreach (var record in records)
-            {
-                var recordItem = CreateRecordItem(record, 0);
-                items.Add(recordItem);
-                _itemCacheMap[recordItem.id] = recordItem;
-            }
-
-            return items;
-        }
-
-        private List<TreeViewItem> BuildHotspotView()
-        {
-            var items = new List<TreeViewItem>();
-            var records = ProfilerCore.Instance.GetHotspotRecords(50);
-
-            foreach (var record in records)
-            {
-                var recordItem = CreateRecordItem(record, 0);
-                items.Add(recordItem);
-                _itemCacheMap[recordItem.id] = recordItem;
-            }
-
-            return items;
-        }
-
-        private ProfilerTreeItem CreateRecordItem(ProfilerRecord record, int depth)
-        {
-            var displayName = record.Type == AssetLoadEventType.Bundle
-                ? PathUtils.GetFileName(record.BundlePath)
-                : PathUtils.GetFileName(record.AssetPath);
-
-            return new ProfilerTreeItem
-            {
-                id = _idGenerator++,
-                displayName = displayName,
-                depth = depth,
-                Path = record.Type == AssetLoadEventType.Bundle ? record.BundlePath : record.AssetPath,
-                Duration = record.Duration,
-                Size = record.Size,
-                IsSuccess = record.IsSuccess,
-                RecordId = record.RecordId,
-                SessionId = record.SessionId,
-                LoadType = record.Type,
-                LoadSource = record.Source,
-                Dependencies = record.Dependencies,
-                Timestamp = record.StartTimestamp,
-            };
+            SortByDuration(parent.children);
         }
 
         protected override void RowGUI(RowGUIArgs args)
@@ -310,7 +193,7 @@ namespace LiteQuark.Editor.LoadProfiler
                 {
                     case 0: // Name
                         rect.xMin += GetContentIndent(item);
-                        var color = item.IsSuccess ? ProfilerStyles.GetLoadTypeColor(item.LoadType) : ProfilerStyles.ErrorColor;
+                        var color = item.State == ProfilerSessionState.Failed ? ProfilerStyles.ErrorColor : ProfilerStyles.GetLoadTypeColor(item.LoadType);
                         using (new ColorScope(color))
                         {
                             EditorGUI.LabelField(rect, item.displayName);
@@ -326,19 +209,19 @@ namespace LiteQuark.Editor.LoadProfiler
                         }
                         break;
                     case 3: // Duration
-                        var durationColor = GetDurationColor(item.Duration);
-                        using (new ColorScope(durationColor))
+                        var duration = item.Duration;
+                        using (new ColorScope(GetDurationColor(duration)))
                         {
-                            EditorGUI.LabelField(rect, $"{item.Duration:F1}");
+                            EditorGUI.LabelField(rect, $"{duration:F1}");
                         }
                         break;
                     case 4: // Size
                         EditorGUI.LabelField(rect, item.Size > 0 ? LiteEditorUtils.GetSizeString(item.Size) : "-");
                         break;
                     case 5: // Status
-                        using (new ColorScope(item.IsSuccess ? Color.green : ProfilerStyles.ErrorColor))
+                        using (new ColorScope(ProfilerStyles.GetStateColor(item.State)))
                         {
-                            EditorGUI.LabelField(rect, item.IsSuccess ? "OK" : "FAIL");
+                            EditorGUI.LabelField(rect, item.State.ToString());
                         }
                         break;
                     case 6: // Path
@@ -359,7 +242,7 @@ namespace LiteQuark.Editor.LoadProfiler
         private void OnHeaderSortingChanged(MultiColumnHeader header)
         {
             // Hotspots 模式不支持排序（已经是按耗时降序）
-            if (CurrentViewMode == ViewMode.Hotspots)
+            if (CurrentViewMode == ProfilerViewMode.Hotspots)
             {
                 return;
             }
@@ -373,35 +256,13 @@ namespace LiteQuark.Editor.LoadProfiler
                 // 其他列点击时清除排序状态
                 _durationSortedAscendingType = 0;
             }
-            Reload();
+            Refresh();
         }
 
         protected override void SelectionChanged(IList<int> selectedIds)
         {
             base.SelectionChanged(selectedIds);
-
-            if (selectedIds.Count == 1 && _itemCacheMap.TryGetValue(selectedIds[0], out var item))
-            {
-                OnItemSelectionChanged?.Invoke(item);
-            }
-            else if (selectedIds.Count > 1)
-            {
-                // 多选支持
-                var selectedItems = new List<ProfilerTreeItem>();
-                foreach (var id in selectedIds)
-                {
-                    if (_itemCacheMap.TryGetValue(id, out var selectedItem))
-                    {
-                        selectedItems.Add(selectedItem);
-                    }
-                }
-                if (selectedItems.Count > 0)
-                {
-                    OnMultipleItemsSelected?.Invoke(selectedItems);
-                    // 同时通知单选事件（使用第一个选中项）
-                    OnItemSelectionChanged?.Invoke(selectedItems[0]);
-                }
-            }
+            OnItemsSelected?.Invoke(selectedIds.Where(_itemCacheMap.ContainsKey).Select(id => _itemCacheMap[id]).ToList());
         }
 
         protected override bool DoesItemMatchSearch(TreeViewItem item, string search)
@@ -421,36 +282,20 @@ namespace LiteQuark.Editor.LoadProfiler
             return base.DoesItemMatchSearch(item, search);
         }
 
-        /// <summary>
-        /// 通过 RecordId 选中对应的项目
-        /// </summary>
-        public bool SelectByRecordId(long recordId)
+        public void SelectRecord(ProfilerSession session, ProfilerRecord record)
         {
-            foreach (var kvp in _itemCacheMap)
-            {
-                if (kvp.Value.RecordId == recordId)
-                {
-                    SetSelection(new List<int> { kvp.Key }, TreeViewSelectionOptions.RevealAndFrame);
-                    return true;
-                }
-            }
-            return false;
-        }
+            var sessionId = CurrentViewMode == ProfilerViewMode.Sessions ? session.SessionId : 0;
+            var selected = GetSelection();
+            if (selected.Count == 1 && _itemCacheMap.TryGetValue(selected[0], out var current) &&
+                current.SessionId == sessionId && current.Record == record) return;
 
-        /// <summary>
-        /// 通过 SessionId 选中对应的项目
-        /// </summary>
-        public bool SelectBySessionId(long sessionId)
-        {
-            foreach (var kvp in _itemCacheMap)
+            foreach (var item in _itemCacheMap.Values)
             {
-                if (kvp.Value.SessionId == sessionId && kvp.Value.LoadType == AssetLoadEventType.Session)
-                {
-                    SetSelection(new List<int> { kvp.Key }, TreeViewSelectionOptions.RevealAndFrame);
-                    return true;
-                }
+                if (item.Key != (sessionId, record.RecordId, 0L)) continue;
+                SetSelection(new[] { item.id }, TreeViewSelectionOptions.RevealAndFrame);
+                return;
             }
-            return false;
+            SetSelection(Array.Empty<int>());
         }
     }
 }

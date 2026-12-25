@@ -4,202 +4,93 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using LiteQuark.Runtime;
 using UnityEditor;
-using UnityEngine;
 
 namespace LiteQuark.Editor
 {
-    internal class ResCollector
+    internal static class ResCollector
     {
-        private readonly string _defaultBundlePath = $"default{LiteConst.BundleFileExt}";
-        private readonly Dictionary<string, BundleInfo> _bundleInfoCache = new();
-        private readonly Dictionary<string, string[]> _dependencyCache = new();
-        private readonly Dictionary<string, string> _assetSourcePathMap = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _ignorePaths = new(StringComparer.Ordinal);
-        private readonly bool _useProjectSetting;
-        private VersionPackInfo _packInfo = null;
-        private int _bundleID = 1;
-
-        public ResCollector()
+        internal static (BundleInfo[] Bundles, IReadOnlyDictionary<string, string> SourcePaths) Collect()
         {
-            _useProjectSetting = true;
-        }
+            var ignorePaths = new HashSet<string>(
+                ResCollectorSetting.LoadSetting()?.IgnorePathList ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+            var sourcePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+            CollectRootAssets(LiteConst.AssetRootPath, sourcePaths);
+            CollectExternalAssets(sourcePaths);
 
-        internal ResCollector(IEnumerable<string> ignorePaths)
-        {
-            _ignorePaths.UnionWith(ignorePaths ?? Array.Empty<string>());
-        }
-
-        internal IReadOnlyDictionary<string, string> GetAssetSourcePathsSnapshot()
-        {
-            // 清理或再次收集时，不影响已经交付的源路径快照。
-            return new ReadOnlyDictionary<string, string>(
-                new Dictionary<string, string>(_assetSourcePathMap, StringComparer.Ordinal));
-        }
-
-        public VersionPackInfo GetVersionPackInfo(string version, BuildTarget target, bool hashMode, bool flatMode)
-        {
-            if (_packInfo == null)
-            {
-                // 构建回调可以在收集前修改配置；本次收集开始后固定规则。
-                if (_useProjectSetting)
+            // 收集只确定资源归属。跨包依赖在发布时由 Unity 构建清单提供。
+            var bundles = sourcePaths
+                .GroupBy(asset => GetBundlePathFromFullPath(PathUtils.GetParentPath(asset.Value), ignorePaths), asset => asset.Key)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select((group, index) =>
                 {
-                    _ignorePaths.Clear();
-                    _ignorePaths.UnionWith(ResCollectorSetting.LoadSetting()?.IgnorePathList ?? Enumerable.Empty<string>());
+                    var assets = group.ToArray();
+                    Array.Sort(assets, StringComparer.Ordinal);
+                    return new BundleInfo(index + 1, group.Key, assets, Array.Empty<string>());
+                })
+                .ToArray();
+            return (bundles, new ReadOnlyDictionary<string, string>(sourcePaths));
+        }
+
+        private static void CollectRootAssets(string directoryPath, Dictionary<string, string> sourcePaths)
+        {
+            if (IsIgnoredDirectory(directoryPath) || !System.IO.Directory.Exists(directoryPath))
+            {
+                return;
+            }
+
+            foreach (var child in PathUtils.GetDirectoryList(directoryPath))
+            {
+                CollectRootAssets(child, sourcePaths);
+            }
+
+            foreach (var sourcePath in PathUtils.GetFileList(directoryPath))
+            {
+                if (AssetFilter(sourcePath))
+                {
+                    RegisterAssetSourcePath(sourcePath, sourcePaths);
                 }
-                _bundleInfoCache.Clear();
-                _dependencyCache.Clear();
-                _assetSourcePathMap.Clear();
-                _bundleID = 1;
-                CollectBundleInfo(LiteConst.AssetRootPath);
-                AssetBundleDependencyValidator.Validate(_bundleInfoCache);
-                _packInfo = new VersionPackInfo(version, target.ToString(), hashMode, flatMode, _bundleInfoCache.Values.ToArray());
-            }
-            return _packInfo;
-        }
-
-        public void CleanVersionPackInfo()
-        {
-            _bundleInfoCache.Clear();
-            _dependencyCache.Clear();
-            _assetSourcePathMap.Clear();
-            _bundleID = 1;
-            _packInfo = null;
-        }
-
-        private void AddToBundleInfoCache(string bundlePath, string[] assetList, string[] dependencyList)
-        {
-            if (_bundleInfoCache.TryGetValue(bundlePath, out var cache))
-            {
-                cache.BundlePath = bundlePath;
-                cache.AssetList = ArrayUtils.AppendArray(cache.AssetList, assetList, false);
-                cache.DependencyList = ArrayUtils.AppendArray(cache.DependencyList, dependencyList, false);
-            }
-            else
-            {
-                cache = new BundleInfo(_bundleID++, bundlePath, assetList, dependencyList);
-                _bundleInfoCache.Add(bundlePath, cache);
             }
         }
 
-        private void CollectBundleInfo(string rootPath)
+        private static void CollectExternalAssets(Dictionary<string, string> sourcePaths)
         {
-            rootPath = PathUtils.UnifyPath(rootPath);
-
-            if (!PathFilter(rootPath))
+            if (sourcePaths.Count == 0)
             {
                 return;
             }
 
-            if (!System.IO.Directory.Exists(rootPath))
+            // 递归查询包含输入本身，根目录内的资源已经按目录规则处理过。
+            var roots = sourcePaths.Values.ToArray();
+            foreach (var path in AssetDatabase.GetDependencies(roots, recursive: true))
             {
-                return;
-            }
-
-            if (!ValidFilter(rootPath))
-            {
-                return;
-            }
-
-            var subBundlePathList = PathUtils.GetDirectoryList(rootPath);
-
-            foreach (var subBundlePath in subBundlePathList)
-            {
-                CollectBundleInfo(subBundlePath);
-            }
-
-            CreateBundleInfo(rootPath);
-        }
-
-        private void CreateBundleInfo(string bundleFullPath)
-        {
-            var filePathList = PathUtils.GetFileList(bundleFullPath);
-            CreateBundleInfo(bundleFullPath, filePathList);
-        }
-
-        private void CreateBundleInfo(string directoryPath, string[] filePathList)
-        {
-            var assetList = new List<string>();
-            var dependencySet = new HashSet<string>();
-
-            foreach (var sourcePath in filePathList)
-            {
-                if (!AssetFilter(sourcePath))
+                if (path.StartsWith(LiteConst.AssetRootPath + "/", StringComparison.OrdinalIgnoreCase) ||
+                    !path.StartsWith(LiteConst.AssetRootName + "/", StringComparison.Ordinal) ||
+                    !AssetFilter(path) || IsIgnoredDirectory(PathUtils.GetParentPath(path)) || !System.IO.File.Exists(path))
                 {
                     continue;
                 }
 
-                if (!TryRegisterAssetSourcePath(sourcePath, out var assetKey))
-                {
-                    continue;
-                }
-
-                assetList.Add(assetKey);
-
-                foreach (var dependency in GetDependencyList(sourcePath))
-                {
-                    dependencySet.Add(dependency);
-                }
+                RegisterAssetSourcePath(path, sourcePaths);
             }
-
-            if (assetList.Count == 0)
-            {
-                return;
-            }
-
-            var bundlePath = GetBundlePathFromFullPath(directoryPath);
-            dependencySet.Remove(bundlePath);
-
-            AddToBundleInfoCache(bundlePath, assetList.ToArray(), dependencySet.ToArray());
         }
 
-        private string[] GetDependencyList(string assetPath)
+        private static string GetBundlePathFromFullPath(string directoryPath, HashSet<string> ignorePaths)
         {
-            if (!_dependencyCache.TryGetValue(assetPath, out var dependencyPathList))
-            {
-                dependencyPathList = AssetDatabase.GetDependencies(assetPath);
-                _dependencyCache.Add(assetPath, dependencyPathList);
-            }
-
-            var result = new HashSet<string>();
-
-            foreach (var dependencyPath in dependencyPathList)
-            {
-                if (string.Equals(dependencyPath, assetPath, StringComparison.OrdinalIgnoreCase) ||
-                    !AssetFilter(dependencyPath) ||
-                    !System.IO.File.Exists(dependencyPath))
-                {
-                    continue;
-                }
-
-                var sourceDirectory = PathUtils.GetParentPath(dependencyPath);
-
-                // 每个依赖资源都尝试收集，资源去重由登记字典负责。
-                CreateBundleInfo(sourceDirectory, new[] { dependencyPath });
-
-                // 这里仅对 Bundle 依赖边去重。
-                result.Add(GetBundlePathFromFullPath(sourceDirectory));
-            }
-
-            return result.ToArray();
-        }
-
-        private string GetBundlePathFromFullPath(string directoryPath)
-        {
-            var realPath = GetRealBundlePathBySetting(directoryPath);
+            var realPath = GetRealBundlePathBySetting(directoryPath, ignorePaths);
 
             var bundlePath = AssetPath.StripAssetRoot(realPath);
             if (string.IsNullOrEmpty(bundlePath))
             {
-                return _defaultBundlePath;
+                return $"default{LiteConst.BundleFileExt}";
             }
 
             bundlePath = AssetPath.NormalizeBundlePath(bundlePath);
             return $"{bundlePath}{LiteConst.BundleFileExt}";
         }
 
-        private string GetRealBundlePathBySetting(string bundlePath)
+        private static string GetRealBundlePathBySetting(string bundlePath, HashSet<string> ignorePaths)
         {
-            if (_ignorePaths.Count == 0)
+            if (ignorePaths.Count == 0)
             {
                 return bundlePath;
             }
@@ -208,99 +99,45 @@ namespace LiteQuark.Editor
 
             while (!string.IsNullOrEmpty(bundlePath))
             {
-                if (_ignorePaths.Contains(bundlePath))
+                var parent = PathUtils.GetParentPath(bundlePath);
+                if (ignorePaths.Contains(bundlePath))
                 {
-                    lastIndividualPath = PathUtils.GetParentPath(bundlePath);
-                    bundlePath = lastIndividualPath;
+                    lastIndividualPath = parent;
                 }
-                else
-                {
-                    bundlePath = PathUtils.GetParentPath(bundlePath);
-                }
+                bundlePath = parent;
             }
 
             return lastIndividualPath;
         }
 
-        private bool TryRegisterAssetSourcePath(string sourcePath, out string assetKey)
+        private static void RegisterAssetSourcePath(string sourcePath, Dictionary<string, string> sourcePaths)
         {
-            assetKey = AssetPath.ResolveProjectAssetPath(sourcePath);
+            var assetKey = AssetPath.ResolveProjectAssetPath(sourcePath);
 
-            if (_assetSourcePathMap.TryGetValue(assetKey, out var existingPath))
+            if (sourcePaths.TryGetValue(assetKey, out var existingPath))
             {
                 if (!string.Equals(existingPath, sourcePath, StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException($"Asset path collision: {existingPath} <-> {sourcePath}");
                 }
 
-                return false;
+                return;
             }
 
-            _assetSourcePathMap.Add(assetKey, sourcePath);
-            return true;
+            sourcePaths.Add(assetKey, sourcePath);
         }
 
-        internal string GetAssetSourcePath(string assetPath)
+        private static bool AssetFilter(string filePath)
         {
-            var assetKey = AssetPath.ResolveProjectAssetPath(assetPath);
-
-            if (_assetSourcePathMap.TryGetValue(assetKey, out var sourcePath))
-            {
-                return sourcePath;
-            }
-
-            throw new InvalidOperationException($"Asset source path was not collected: {assetPath}");
-        }
-
-        private bool AssetFilter(string filePath)
-        {
-            if (!PathFilter(filePath))
-            {
-                return false;
-            }
-
             var ext = System.IO.Path.GetExtension(filePath);
-            if (ext is ".meta" or ".dll" or ".cs" or ".js" or ".boo" or ".psd")
-            {
-                return false;
-            }
-
-            // Fix font loss caused by using Text component in old projects.
-            // if (ext is ".ttf" or ".ttc" or ".otf")
-            // {
-            //     return false;
-            // }
-
-            return true;
+            return !filePath.EndsWith("~", StringComparison.Ordinal) &&
+                   ext is not (".meta" or ".dll" or ".cs" or ".js" or ".boo" or ".psd");
         }
 
-        private bool PathFilter(string filePath)
+        private static bool IsIgnoredDirectory(string directoryPath)
         {
-            if (filePath.StartsWith("Packages"))
-            {
-                return false;
-            }
-
-            if (filePath.Contains("#") || filePath.Contains("~"))
-            {
-                return false;
-            }
-
-            return true;
-        }
-
-        private bool ValidFilter(string filePath)
-        {
-            foreach (var ch in LiteConst.InvalidFileNameChars)
-            {
-                if (filePath.Contains(ch))
-                {
-                    Debug.LogError($"invalid path with '{ch}' : {filePath}");
-                    return false;
-                }
-            }
-
-            return true;
+            return directoryPath.Contains("/#") || directoryPath.Contains("~/") ||
+                   directoryPath.EndsWith("~", StringComparison.Ordinal);
         }
     }
 }

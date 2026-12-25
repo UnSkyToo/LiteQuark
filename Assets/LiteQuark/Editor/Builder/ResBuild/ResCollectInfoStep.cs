@@ -14,15 +14,18 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
-            var versionPack = builder.Collector.GetVersionPackInfo(builder.Version, builder.Target, builder.ResConfig.HashMode, builder.ResConfig.FlatMode);
-            CollectAssetBundleBuilds(builder, versionPack);
+            var (bundles, sourcePaths) = ResCollector.Collect();
+            var versionPack = new VersionPackInfo(builder.Version, builder.Target.ToString(),
+                builder.ResConfig.HashMode, builder.ResConfig.FlatMode, bundles);
+
+            builder.Builds = CreateAssetBundleBuilds(versionPack, sourcePaths);
+            builder.PackInfo = versionPack;
         }
 
-        private void CollectAssetBundleBuilds(ProjectBuilder builder, VersionPackInfo versionPack)
+        private static AssetBundleBuild[] CreateAssetBundleBuilds(VersionPackInfo versionPack, IReadOnlyDictionary<string, string> sourcePaths)
         {
             var buildPathToBundle = new Dictionary<string, string>(StringComparer.Ordinal);
-
-            builder.Builds = new AssetBundleBuild[versionPack.BundleList.Length];
+            var builds = new AssetBundleBuild[versionPack.BundleList.Length];
 
             for (var i = 0; i < versionPack.BundleList.Length; i++)
             {
@@ -39,15 +42,17 @@ namespace LiteQuark.Editor
                 var assetPaths = new string[bundleInfo.AssetList.Length];
                 for (var j = 0; j < bundleInfo.AssetList.Length; j++)
                 {
-                    assetPaths[j] = builder.Collector.GetAssetSourcePath(bundleInfo.AssetList[j]);
+                    assetPaths[j] = sourcePaths[bundleInfo.AssetList[j]];
                 }
 
-                builder.Builds[i] = new AssetBundleBuild()
+                builds[i] = new AssetBundleBuild()
                 {
                     assetBundleName = bundlePath,
                     assetNames = assetPaths,
                 };
             }
+
+            return builds;
         }
     }
 }

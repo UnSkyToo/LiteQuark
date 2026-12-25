@@ -8,6 +8,8 @@ namespace LiteQuark.Editor
 
         public void Execute(ProjectBuilder builder)
         {
+            // 清单不可用时保留上一次的 App 输出。
+            builder.ResolvePlayerManifestPath();
             CleanOutputFile(builder);
             ApplySetting(builder);
         }

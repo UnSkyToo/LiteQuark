@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using LiteQuark.Editor.LoadProfiler;
 using LiteQuark.Runtime;
+using UnityEditor.IMGUI.Controls;
 using UnityEngine;
 using static LiteQuark.Editor.BundleFixtures;
 
@@ -73,39 +77,150 @@ namespace LiteQuark.Editor
 
         private static async UniTask HandleProgress()
         {
-            var h = New(true);
-            var prefab = h.Asset<GameObject>(PrefabPath);
-            var scene = h.Scene();
-            using var instance = h.Assets.InstantiateHandle(PrefabPath, null);
-            using var batch = h.Assets.PreloadAssetHandle<GameObject>(new[] { PrefabPath });
-            using var ct = new CancellationTokenSource();
-            var canceled = h.Asset<GameObject>(PrefabPath, ct.Token);
-            Check(prefab.Progress == 0f && instance.Progress == 0f && scene.Progress == 0f && batch.Progress == 0f,
-                "Queued handles start at zero.");
+            foreach (var retain in new[] { false, true })
+            {
+                LiteRuntime.Setting.Asset.EnableRetain = retain;
+                var h = New(true);
+                var failed = h.Asset<AnimationClip>(SpawnPath);
+                h.Provider.Tick(0);
+                var material = h.Finish("b.ab", true);
+                var initial = failed.Progress;
+                Check(initial == 0.125f, "One shared material contributes once across four Bundle files.");
+                foreach (var path in new[] { "a.ab", "c.ab" })
+                {
+                    h.Locater.Manual[path].Fail(new InvalidOperationException("Prefab read failed"));
+                    h.Provider.Tick(0);
+                }
+                var last = failed.Progress;
+                Check(!failed.IsDone && (material != null) == retain && last >= initial && last < 1f,
+                    $"Pending progress stays monotonic when both parents release the material (retain={retain}).");
+                h.Finish("spawn.ab", true);
+                Check(failed.State == AssetHandleState.Failed && failed.Progress == last,
+                    "The failed handle keeps its last observed progress.");
 
-            h.Provider.Tick(0f);
-            h.Finish("a.ab", true);
-            h.Finish("scene.ab", true);
-            var partial = canceled.Progress;
-            Check(partial > 0f && partial < 1f && !prefab.IsDone && prefab.Progress == partial &&
-                instance.Progress == partial && batch.Progress == partial && scene.Progress is > 0f and < 1f,
-                "Handles expose actual Bundle progress while their real dependency is still held.");
-            ct.Cancel();
-            h.Finish("b.ab", true);
-            await DriveAssetsUntil(() => prefab.IsDone && instance.IsDone && batch.IsDone && scene.IsDone, "Progress fixture loads");
-            Check(prefab.Result != null && instance.Result != null && batch.Result && scene.Result.HasValue &&
-                prefab.Progress == 1f && instance.Progress == 1f && batch.Progress == 1f && scene.Progress == 1f,
-                "Every successful handle reaches one after delivery.");
-            Check(canceled.State == AssetHandleState.Cancelled && canceled.Progress == partial,
-                "A cancelled handle keeps its last progress while the shared read finishes.");
+                // The retry, scene and prefab consumers all share the same material.
+                var retry = h.Asset<AnimationClip>(SpawnPath);
+                var prefab = h.Asset<GameObject>(PrefabPath);
+                var scene = h.Scene();
+                var instance = h.Assets.InstantiateHandle(PrefabPath, null);
+                var batch = h.Assets.PreloadAssetHandle<GameObject>(new[] { PrefabPath });
+                h.Handles.Add(instance);
+                h.Handles.Add(batch);
+                using var ct = new CancellationTokenSource();
+                var canceled = h.Asset<GameObject>(PrefabPath, ct.Token);
+                if (!retain)
+                {
+                    Check(prefab.Progress == 0f && instance.Progress == 0f && scene.Progress == 0f && batch.Progress == 0f,
+                        "Queued handles with no cached Bundle start at zero.");
+                }
+
+                h.Provider.Tick(0);
+                if (!retain) h.Finish("b.ab", true);
+                var partial = canceled.Progress;
+                Check(!retry.IsDone && retry.Progress == initial && !prefab.IsDone && partial == 0.25f &&
+                    prefab.Progress == partial && instance.Progress == partial && batch.Progress == partial && scene.Progress == partial,
+                    $"The retry counts four files and the other handles each count two (retain={retain}).");
+                ct.Cancel();
+                foreach (var path in new[] { "a.ab", "c.ab", "spawn.ab", "scene.ab" }) h.Finish(path, true);
+                await DriveAssetsUntil(() => retry.IsDone && prefab.IsDone && instance.IsDone && batch.IsDone && scene.IsDone, "Progress after retry");
+                Check(retry.Result != null && prefab.Result != null && instance.Result != null && batch.Result && scene.Result.HasValue &&
+                    retry.Progress == 1f && prefab.Progress == 1f && instance.Progress == 1f && batch.Progress == 1f && scene.Progress == 1f,
+                    "Every successful handle reaches one after delivery.");
+                Check(canceled.State == AssetHandleState.Cancelled && canceled.Progress == partial && failed.Progress == last,
+                    "Finishing the shared reads preserves the cancelled and failed handles' last progress.");
+                await Cleanup();
+            }
         }
 
-        private static async UniTask SharedCancellationFailureRetry()
+        private static async UniTask DependencyGraph(ProfilerCore profiler)
+        {
+            // Both prefab loads already own the shared material when the animation joins them.
+            var h = New(true);
+            var a = PriorityAsset<GameObject>(h, PrefabPath, AssetLoadPriority.Low);
+            var c = PriorityAsset<GameObject>(h, SecondPrefabPath, AssetLoadPriority.Low);
+            var spawn = PriorityAsset<AnimationClip>(h, SpawnPath, AssetLoadPriority.High);
+            var session = LatestSession;
+            Check(CachePriority(h, "b.ab") == AssetLoadPriority.High && h.Refs("b.ab") == 2,
+                "The root promotes the shared leaf through both parents without acquiring another lease on it.");
+            h.Provider.Tick(0);
+            Check(h.Locater.Calls.Count == 4 && h.Locater.Calls.Values.All(count => count == 1),
+                "All four files start in the same tick, including one shared material read.");
+            var root = h.Finish("spawn.ab", true);
+            var first = h.Finish("a.ab", true);
+            var second = h.Finish("c.ab", true);
+            Check(!spawn.IsDone && spawn.Progress == 0.375f && a.Progress == 0.25f && c.Progress == 0.25f,
+                "Three of four distinct Bundle reads contribute to the root's first half of progress.");
+            var direct = h.Asset<Material>(MaterialPath);
+            var leafSession = LatestSession;
+            var leaf = h.Finish("b.ab", true);
+            await DriveAssetsUntil(() => spawn.IsDone && a.IsDone && c.IsDone && direct.IsDone, "Shared nested dependency delivery");
+            var prefabs = spawn.Result.events.Select(e => e.objectReferenceParameter).ToArray();
+            Check(spawn.Progress == 1f && prefabs.Contains(a.Result) && prefabs.Contains(c.Result) && direct.Result != null &&
+                a.Result.GetComponent<Renderer>().sharedMaterial == direct.Result && c.Result.GetComponent<Renderer>().sharedMaterial == direct.Result,
+                "Both animation event targets resolve with the same native material.");
+            var shared = session.Records.Single(r => r.Type == AssetLoadEventType.Bundle && r.BundlePath == "b.ab");
+            var edges = session.DependencyTree.Children.Single().Children.SelectMany(parent => parent.Children).ToArray();
+            Check(session.BundleCount == 4 && leafSession.BundleCount == 1 && leafSession.Records.Contains(shared) &&
+                profiler.GetStatistics().BundleCount == 4 && profiler.GetStatistics().TotalSize == session.TotalSize &&
+                edges.Length == 2 && edges.All(edge => edge.Record == shared) && edges.Count(edge => edge.IsShared) == 1,
+                "Both diamond edges and the direct material session share one read, expanded once.");
+            var tree = new ProfilerTreeView(new TreeViewState());
+            tree.Refresh();
+            tree.ExpandAll();
+            var alias = tree.GetRows().Cast<ProfilerTreeItem>().Single(i => i.Session == session && i.Record == shared && i.Key.SharedParent != 0);
+            tree.SetSelection(new[] { alias.id });
+            tree.multiColumnHeader.SetSorting(3, true);
+            Check(tree.GetRows().Cast<ProfilerTreeItem>().Single(i => i.id == tree.GetSelection().Single()).Key == alias.Key,
+                "Sorting preserves the selected shared branch and its expanded ancestors.");
+
+            a.Dispose();
+            c.Dispose();
+            direct.Dispose();
+            spawn.Dispose();
+            h.Assets.UnloadUnusedAssets(1);
+            Check(root == null && first != null && second != null && leaf != null, "The first pass releases only the animation.");
+            h.Assets.UnloadUnusedAssets(1);
+            Check(first == null && second == null && leaf != null, "The second pass releases both prefab owners.");
+
+            // Only b.ab is warm. Exercise two parents and both orders of a direct + indirect reference.
+            await Reload(SpawnPath, "a.ab", "c.ab", "spawn.ab");
+            await Reload(PrefabFirstPath, "a.ab", "prefab-first.ab");
+            await Reload(MaterialFirstPath, "c.ab", "material-first.ab");
+            h.Assets.UnloadUnusedAssets(1);
+            Check(leaf == null, "The material unloads after all owners release it.");
+
+            async UniTask Reload(string path, params string[] reads)
+            {
+                profiler.Clear();
+                var clip = h.Asset<AnimationClip>(path);
+                var recorded = LatestSession;
+                h.Provider.Tick(0);
+                foreach (var file in reads) h.Finish(file, true);
+                await DriveAssetsUntil(() => clip.IsDone, "Cached material in " + path);
+                Check(clip.Result != null && h.Refs("b.ab") == 2 && h.Locater.Calls["b.ab"] == 1,
+                    $"Both references in {path} reuse the same material read.");
+
+                var hits = recorded.Records.Where(r => r.Type == AssetLoadEventType.Bundle && r.BundlePath == "b.ab").ToArray();
+                var stats = profiler.GetStatistics();
+                Check(hits.Length == 2 && hits[0].RecordId != hits[1].RecordId &&
+                    hits.All(r => r.IsSuccess && r.Source == AssetLoadEventSource.Cached) &&
+                    stats.BundleCount == reads.Length + 2 && stats.CachedBundleCount == 2,
+                    $"The session and global statistics preserve both cache hits for {path}.");
+                var size = reads.Append("b.ab").Sum(file => new FileInfo(Path.Combine(BundleFolder, file)).Length);
+                Check(recorded.BundleCount == reads.Length + 1 && recorded.TotalSize == size && stats.TotalSize == size - hits[0].Size,
+                    $"The session counts each file once for {path}, while global loaded size excludes both hits.");
+                clip.Dispose();
+                h.Assets.UnloadUnusedAssets(2);
+            }
+        }
+
+        private static async UniTask SharedCancellationFailureRetry(ProfilerCore profiler)
         {
             var h = New(true, 1);
             var b = PriorityAsset<TextAsset>(h, TextPath, AssetLoadPriority.High);
             using var cts = new CancellationTokenSource();
             var a = h.Asset<TextAsset>(TextPath, cts.Token);
+            var interrupted = profiler.GetAllSessions();
             cts.Cancel();
             try { await a; } catch (OperationCanceledException) { }
             var original = new InvalidOperationException("Injected shared bundle failure");
@@ -132,8 +247,28 @@ namespace LiteQuark.Editor
                 h.AssetRefs("text.ab", TextPath) == 1 && h.Refs("text.ab") == 1,
                 "Old failure releases only A's Lease and leaves B2's ownership and state intact.");
             Check(CachePriority(h, "text.ab") == AssetLoadPriority.Low, "Failed round does not retain its high priority on retry.");
+            var retry = LatestSession;
+            Check(interrupted.Count == 2 && interrupted.All(s => s.State == ProfilerSessionState.Failed) &&
+                interrupted[0].Records.Single() == interrupted[1].Records.Single() &&
+                retry.State == ProfilerSessionState.Pending && profiler.GetStatistics().TotalSize == 0,
+                "Both original sessions share the failed read. The second End leaves the retry pending.");
+
             h.Finish("text.ab", true);
-            await DriveAssetsUntil(() => b2.IsDone, "Immediate shared retry success");
+            var duplicate = h.Asset<TextAsset>(TextPath);
+            var joined = LatestSession;
+            await DriveAssetsUntil(() => b2.IsDone && duplicate.IsDone, "Immediate shared retry success");
+            var extracted = retry.Records.Single(r => r.Type == AssetLoadEventType.Asset);
+            var hit = joined.Records.Single(r => r.Type == AssetLoadEventType.Bundle);
+            var stats = profiler.GetStatistics();
+            Check(duplicate.Result == b2.Result && retry.State == ProfilerSessionState.Succeeded &&
+                joined.State == ProfilerSessionState.Succeeded && joined.SessionId != retry.SessionId &&
+                hit.Source == AssetLoadEventSource.Cached && hit.RecordId == joined.MainBundleRecordId &&
+                joined.Records.Contains(extracted) && retry.DependencyTree.Children.Single().Children.Single().Record == extracted &&
+                joined.DependencyTree.Children.Single().Children.Single().Record == extracted,
+                "During extraction a duplicate request owns its Bundle hit and shares the Asset record with the retry.");
+            Check(stats.BundleCount == 3 && stats.CachedBundleCount == 1 && stats.AssetCount == 1 && stats.TotalSize == hit.Size &&
+                retry.TotalSize == hit.Size && joined.TotalSize == hit.Size,
+                "Only the successful cold read adds global bytes, and each request counts its own Bundle.");
             Check(b2.State == AssetHandleState.Succeeded && b2.Result != null && b2.Error == null &&
                 b.State == AssetHandleState.Failed && b.IsDisposed && ReferenceEquals(b.Error, oldError),
                 "Successful retry neither replaces the old error nor revives the failed Handle.");
@@ -171,34 +306,262 @@ namespace LiteQuark.Editor
             Check(!h.Has("b.ab") && material == null, "Dependency is destroyed after its own retention expires.");
         }
 
-        private static async UniTask DependencyFailure()
+        private static async UniTask DependencyFailure(ProfilerCore profiler)
         {
-            var h = New(true);
-            var a = h.Asset<GameObject>(PrefabPath);
-            var dependency = h.Asset<Material>(MaterialPath);
-            var preload = h.Assets.PreloadAssetHandle<GameObject>(new[] { PrefabPath });
-            h.Handles.Add(preload);
-            h.Provider.Tick(0);
-            var original = new InvalidOperationException("Injected dependency failure");
-            h.Locater.Manual["b.ab"].Fail(original);
-            h.Provider.Tick(0);
-            h.Assets.UnloadUnusedAssets(); h.Provider.Tick(1000);
-            Check(!a.IsDone && h.Cache("b.ab").Stage == AssetCacheStage.Idle && h.Refs("b.ab") == 1, "Failed dependency cache stays pinned until parent settles.");
-            var main = h.Finish("a.ab", true);
-            Check(a.IsDone && a.Result == null && main == null && h.Refs("b.ab") == 0, "Failed group unloads successful main and releases failed dependency.");
-            Check(a.State == AssetHandleState.Failed && a.Error.ResourceKey == "b.ab" &&
-                a.Error.Message == original.Message && ReferenceEquals(a.Error.Exception, original) &&
-                ReferenceEquals(a.Error, dependency.Error),
-                "Parent and direct dependency requests receive the same original error identifying the failed Bundle.");
-            await preload;
-            Check(preload.State == AssetHandleState.Failed && !preload.Result && preload.Errors.Count == 1 &&
-                preload.FailedPaths.Single() == PrefabPath && preload.Errors[0].ResourceKey == "b.ab" &&
-                ReferenceEquals(preload.Error, a.Error) && ReferenceEquals(preload.Errors[0], a.Error) &&
-                h.Refs("a.ab") == 0 && h.Refs("b.ab") == 0,
-                "Preload keeps the requested path separate from the failed dependency and preserves error identity after rollback.");
-            await h.Shutdown();
-            Check(h.Disposed && ReferenceEquals(a.Error.Exception, original),
-                "A failed load retains its original error and allows a later clean shutdown.");
+            foreach (var (startLate, clear) in new[] { (false, false), (true, false), (false, true) })
+            {
+                profiler.SetEnabled(!startLate);
+                var h = New(true);
+                var material = h.Asset<Material>(MaterialPath);
+                h.Provider.Tick(0);
+                if (clear) profiler.Clear();
+                profiler.SetEnabled(true);
+
+                var previousReads = profiler.GetRecordsByPath("b.ab").Count;
+                var spawn = h.Asset<AnimationClip>(SpawnPath);
+                var rootSession = LatestSession;
+                using var preload = h.Assets.PreloadAssetHandle<GameObject>(new[] { PrefabPath });
+                var originalSession = LatestSession;
+                h.Provider.Tick(0);
+                var root = h.Finish("spawn.ab", true);
+                var original = new InvalidOperationException("Injected dependency failure");
+                h.Locater.Manual["b.ab"].Fail(original);
+                h.Provider.Tick(0);
+                h.Assets.UnloadUnusedAssets();
+                h.Provider.Tick(1000);
+                Check(material.State == AssetHandleState.Failed && h.Cache("b.ab").Stage == AssetCacheStage.Idle && h.Refs("b.ab") == 2,
+                    "Both pending prefabs still hold the failed material cache.");
+                Check(profiler.GetRecordsByPath("b.ab").Count == previousReads + (startLate || clear ? 0 : 1),
+                    $"Joining twice records one material read only when Begin was observed (late={startLate}, clear={clear}).");
+
+                // Join one parent before the independent retry and the other while it is running.
+                var a = h.Asset<UnityEngine.Object>(PrefabPath);
+                var first = LatestSession;
+                var retry = h.Asset<Material>(MaterialPath);
+                var retrySession = LatestSession;
+                h.Provider.Tick(0);
+                var c = h.Asset<GameObject>(SecondPrefabPath);
+                var second = LatestSession;
+                h.Finish("b.ab", true);
+                await DriveAssetsUntil(() => retry.IsDone, "Independent material retry");
+                Check(retry.Result != null && !a.IsDone && !c.IsDone && !spawn.IsDone &&
+                    retrySession.Records.Single(r => r.Type == AssetLoadEventType.Bundle).IsSuccess,
+                    "The retry records its own success while the original parents are pending.");
+                retry.Dispose();
+
+                var other = h.Finish("c.ab", true);
+                Check(other == null && h.Refs("b.ab") == 1, "Only the remaining prefab holds the material after the first rollback.");
+                var main = h.Finish("a.ab", true);
+                await preload;
+                var error = material.Error;
+                Check(error.ResourceKey == "b.ab" && error.Message == original.Message && ReferenceEquals(error.Exception, original) &&
+                    ReferenceEquals(spawn.Error, error) && ReferenceEquals(a.Error, error) && ReferenceEquals(c.Error, error),
+                    "The retry does not replace the original material error on either branch.");
+                Check(preload.State == AssetHandleState.Failed && !preload.Result && preload.FailedPaths.Single() == PrefabPath &&
+                    ReferenceEquals(preload.Error, error) && ReferenceEquals(preload.Errors.Single(), error),
+                    "Preload retains the requested path and the same dependency error.");
+                Check(main == null && root == null && h.Refs("a.ab") == 0 && h.Refs("b.ab") == 0,
+                    "Failed parents release their files and all dependency leases.");
+
+                var read = rootSession.Records.SingleOrDefault(r => r.BundlePath == "b.ab");
+                var leaf = originalSession.DependencyTree.Children.Single().Children.SingleOrDefault();
+                Check(startLate || clear ? read == null && leaf == null : read != null && !read.IsSuccess && leaf?.Record == read,
+                    $"The original sessions only include the failure if its Begin was recorded (late={startLate}, clear={clear}).");
+                foreach (var session in new[] { first, second })
+                {
+                    var parent = session.DependencyTree.Children.Single();
+                    Check(!parent.Record.IsSuccess && parent.Record.Dependencies.SequenceEqual(new[] { "b.ab" }) &&
+                        parent.Children.Count == 0 && session.BundleCount == 1 && session.TotalSize == parent.Record.Size &&
+                        session.Records.All(r => r.BundlePath != "b.ab"),
+                        $"Late {parent.Record.BundlePath} declares the material without counting its retry (late={startLate}, clear={clear}).");
+                }
+                await Cleanup();
+                Check(ReferenceEquals(a.Error.Exception, original), "Shutdown preserves the original failure.");
+            }
+
+            // A is still pending after its material failed. Only C starts a new read for the same path.
+            var branch = New(true);
+            var earlier = branch.Asset<GameObject>(PrefabPath);
+            branch.Provider.Tick(0);
+            branch.Locater.Manual["b.ab"].Fail(new InvalidOperationException("First material read failed"));
+            branch.Provider.Tick(0);
+            var joined = branch.Asset<AnimationClip>(SpawnPath);
+            var branchSession = LatestSession;
+            branch.Provider.Tick(0);
+            foreach (var path in new[] { "b.ab", "a.ab", "c.ab", "spawn.ab" }) branch.Finish(path, true);
+            var branches = branchSession.DependencyTree.Children.Single().Children;
+            var failed = branches.Single(node => node.Record.BundlePath == "a.ab");
+            var succeeded = branches.Single(node => node.Record.BundlePath == "c.ab");
+            Check(earlier.Error != null && joined.Error == earlier.Error && failed.Children.Count == 0 &&
+                succeeded.Children.Single().Record == branchSession.Records.Single(r => r.BundlePath == "b.ab" && r.IsSuccess),
+                "Only C owns the successful retry. A cannot acquire it by matching the same material path.");
+        }
+
+        private static void CheckProfilerExports(ProfilerCore profiler, ProfilerSession cached, ProfilerSession joined)
+        {
+            var root = ValidationEnvironment.Reports("lifecycle");
+            var json = Path.Combine(root, "sessions.json");
+            var csv = Path.Combine(root, "records.csv");
+            var html = Path.Combine(root, "timeline.html");
+            var previous = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                var samples = profiler.GetAllSessions();
+                samples.Add(joined);
+                ProfilerExportUtils.ExportToJson(samples, json);
+                ProfilerExportUtils.ExportToCsv(profiler.GetAllRecords(), csv);
+                ProfilerExportUtils.ExportTimelineHtml(new List<ProfilerSession> { cached, joined }, html);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previous;
+            }
+
+            var sessions = LitJson.JsonMapper.ToObject(File.ReadAllText(json))["sessions"];
+            Check((bool)sessions[0]["isSuccess"] && (string)sessions[1]["state"] == "Interrupted" && sessions[1]["isSuccess"] == null,
+                "Sessions JSON parses with an explicit interrupted state and no invented failure.");
+            var shared = joined.Records.Single(r => r.RecordId == joined.MainBundleRecordId);
+            var full = shared.EndTimestamp - shared.StartTimestamp;
+            var inSession = shared.EndTimestamp - joined.RequestTimestamp;
+            var lines = File.ReadAllLines(csv);
+            Check(lines.All(line => line.Split(',').Length == 9) &&
+                lines.Single(line => line.StartsWith(shared.RecordId + ",")).Split(',')[5] == full.ToString("F2", CultureInfo.InvariantCulture) &&
+                (double)sessions[2]["records"][0]["duration"] == full,
+                "JSON and CSV retain the full operation duration for a late subscriber.");
+            var bars = File.ReadAllLines(html).Where(line => line.Contains("class=\"bar ")).ToArray();
+            Check(bars.Length == 2 + joined.Records.Count && bars.All(line => line.Contains("width:") && !line.Contains(',')) &&
+                bars.Take(2).All(line => line.Contains("Duration:") && !line.Contains("Full Operation")) &&
+                bars.Take(2).Select(line => line.Split("top:")[1].Split("px")[0]).Distinct().Count() == 2,
+                "Cached Bundle and Asset operations have one duration each on separate rows with invariant HTML coordinates.");
+            Check(bars.Single(line => line.Contains(shared.BundlePath)).Contains(FormattableString.Invariant(
+                $"In Session: {inSession:F1}ms&#10;Full Operation: {full:F1}ms")),
+                "The shared Bundle tooltip shows the interval in this session and the full operation.");
+        }
+
+        private static async UniTask ProfilerHistory(ProfilerCore profiler)
+        {
+            var recordLimit = profiler.MaxRecordCount;
+            var sessionLimit = profiler.MaxSessionCount;
+            var window = ScriptableObject.CreateInstance<ProfilerWindow>();
+            try
+            {
+                profiler.MaxRecordCount = 2;
+                profiler.MaxSessionCount = 1;
+                var h = New(true);
+                var first = h.Asset<GameObject>(PrefabPath);
+                var original = LatestSession;
+                h.Provider.Tick(0);
+                h.Finish("b.ab", true);
+                var material = original.Records.Single(r => r.BundlePath == "b.ab");
+
+                // The second type joins the same pending Bundle in a later profiler millisecond.
+                await ValidationWait.Until(() => ProfilerCore.Timestamp > material.EndTimestamp, "Separate the two Bundle requests");
+                var late = h.Asset<UnityEngine.Object>(PrefabPath);
+                var joined = LatestSession;
+                var text = h.Asset<TextAsset>(TextPath);
+                h.Provider.Tick(0);
+                h.Finish("text.ab", true);
+                await DriveAssetsUntil(() => text.IsDone, "Evict the material from global profiler history");
+                Check(text.Result != null && !first.IsDone && profiler.GetRecordsByPath("b.ab").Count == 0,
+                    "Unrelated loads evict the material while the prefab is still pending.");
+
+                var tree = Get<ProfilerTreeView>(window, "_treeView");
+                var timeline = Get<ProfilerTimelineView>(window, "_timelineView");
+                tree.Refresh();
+                var selection = tree.GetRows().OfType<ProfilerTreeItem>().Where(row => row.LoadType == AssetLoadEventType.Session)
+                    .OrderBy(row => row.SessionId).Select(row => row.id).ToArray();
+                tree.SetSelection(selection, TreeViewSelectionOptions.FireSelectionChanged);
+                var groups = Get<List<ProfilerTimelineLayout>>(timeline, "_sessionGroups");
+                Check(selection.Length == 3 && joined.Records.Count == 0 && groups.Count == 2 && groups[0].Session == original &&
+                    groups[1].Session.RequestPath == TextPath && groups[1].Rows.All(row => row.Record.BundlePath == "text.ab"),
+                    "An empty middle session leaves the later timeline rows in their own group.");
+
+                profiler.MaxSessionCount = sessionLimit;
+                profiler.MaxRecordCount = recordLimit;
+                tree.SetSelection(new[] { selection[0] }, TreeViewSelectionOptions.FireSelectionChanged);
+                Check(window.DetailSession == original && original.State == ProfilerSessionState.Pending,
+                    "The selected live request is pending while a completed text session remains visible at history capacity one.");
+                h.Asset<TextAsset>(TextPath).Dispose();
+                h.Finish("a.ab", true);
+                await DriveAssetsUntil(() => first.IsDone && late.IsDone, "Both same-Bundle requests complete");
+                Check(first.Result != null && first.Result == late.Result && h.Locater.Calls["a.ab"] == 1,
+                    "Both sessions share the same native prefab read.");
+                Check(original.BundleCount == 2 && material.IsSuccess && original.Records.Contains(material),
+                    "The original session retains the material record after global eviction.");
+                var parent = joined.DependencyTree.Children.Single();
+                Check(joined.BundleCount == 1 && joined.TotalSize == parent.Record.Size && parent.Record.BundlePath == "a.ab" &&
+                    parent.Record.Dependencies.SequenceEqual(new[] { "b.ab" }) && joined.Records.All(r => r.BundlePath == "a.ab"),
+                    "The late session lists the declared dependency without counting its earlier load.");
+
+                tree.Refresh();
+                var refreshed = tree.GetRows().Cast<ProfilerTreeItem>().Single(i => i.id == tree.GetSelection().Single());
+                Check(refreshed.Session == original && refreshed.State == ProfilerSessionState.Succeeded &&
+                    window.DetailSession == original && refreshed.Duration == original.TotalDuration,
+                    "A new request and completion preserve selection and update the status and duration.");
+                tree.ExpandAll();
+                var item = tree.GetRows().OfType<ProfilerTreeItem>().Single(row =>
+                    row.RecordId == joined.MainBundleRecordId && row.SessionId == joined.SessionId);
+                tree.SetSelection(new[] { item.id }, TreeViewSelectionOptions.FireSelectionChanged);
+                var selected = groups.Single();
+                Check(selected.Session == joined && selected.Rows.Count > 0 &&
+                    selected.Rows.All(row => row.StartTimestamp >= joined.RequestTimestamp && row.EndTimestamp <= joined.EndTimestamp) &&
+                    Get<ProfilerRecord>(window, "_selectedRecord") == item.Record && window.DetailSession == joined,
+                    "Selecting a shared Bundle row uses its own session and clips records to that time range.");
+                var shared = item.Record;
+                var clipped = selected.Rows.Single(row => row.Record == shared);
+                var originalItem = tree.GetRows().Cast<ProfilerTreeItem>().Single(i => i.Session == original && i.Record == shared);
+                Check(item.Duration == shared.EndTimestamp - joined.RequestTimestamp && clipped.Duration == item.Duration &&
+                    item.Duration < originalItem.Duration && originalItem.Duration == shared.Duration,
+                    "The same Bundle has a shorter duration in the late session's tree and timeline.");
+                foreach (var mode in new[] { ProfilerViewMode.Records, ProfilerViewMode.Hotspots })
+                {
+                    window.SetViewMode(mode);
+                    var global = tree.GetRows().Cast<ProfilerTreeItem>().Single(i => i.id == tree.GetSelection().Single());
+                    Check(global.Record == shared && global.Duration == shared.Duration && window.DetailSession == null &&
+                        Get<ProfilerRecord>(window, "_selectedRecord") == shared,
+                        mode + " shows the full shared operation in both the selected row and its details.");
+                }
+                window.SetViewMode(ProfilerViewMode.Timeline);
+                Check(window.DetailSession == joined && groups.Single().Session == joined,
+                    "Timeline restores the selected late session after switching through global views.");
+                window.SetViewMode(ProfilerViewMode.Sessions);
+                Check(window.DetailSession == joined && tree.GetSelection().Count == 1 &&
+                    new ProfilerRecordInterval(shared, window.DetailSession).Duration == clipped.Duration,
+                    "Returning to Sessions restores the selected operation's clipped duration.");
+                profiler.MaxSessionCount = 1;
+                h.Asset<TextAsset>(TextPath).Dispose();
+                var cached = LatestSession;
+                tree.Refresh();
+                Check(tree.GetSelection().Count == 0 && !profiler.GetAllSessions().Contains(joined) && selected.Session.SessionId == item.SessionId &&
+                    selected.Session.RequestPath == PrefabPath && selected.Rows.All(row => joined.Records.Contains(row.Record)),
+                    "Evicting the selected session preserves its timeline header and records.");
+                profiler.MaxSessionCount = 2;
+                var other = h.Asset<GameObject>(SecondPrefabPath);
+                var partial = LatestSession;
+                h.Provider.Tick(0);
+                profiler.SetEnabled(false);
+                var stoppedAt = partial.EndTimestamp;
+                h.Finish("c.ab", true);
+                await DriveAssetsUntil(() => other.IsDone, "Finish the prefab after recording stops");
+                profiler.SetEnabled(true);
+                Check(other.Result != null && partial.State == ProfilerSessionState.Interrupted && partial.EndTimestamp == stoppedAt &&
+                    partial.Records.Single().BundlePath == "b.ab" && profiler.GetAllSessions().SequenceEqual(new[] { cached, partial }),
+                    "Stopping preserves the observed dependency and freezes the interrupted session independently of the real result.");
+                CheckProfilerExports(profiler, cached, joined);
+
+                window.ClearHistory();
+                Check(groups.Count == 0 && tree.GetSelection().Count == 0 && window.DetailSession == null &&
+                    Get<ProfilerRecord>(window, "_selectedRecord") == null &&
+                    profiler.GetAllRecords().Count == 0 && profiler.GetAllSessions().Count == 0,
+                    "Clear empties history, timeline, selection and details together.");
+            }
+            finally
+            {
+                profiler.MaxRecordCount = recordLimit;
+                profiler.MaxSessionCount = sessionLimit;
+                UnityEngine.Object.DestroyImmediate(window);
+            }
         }
 
         private static async UniTask ShutdownBeforeBundleDelivery()

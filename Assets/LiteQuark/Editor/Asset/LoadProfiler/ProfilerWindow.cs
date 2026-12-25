@@ -1,24 +1,39 @@
+using System.Collections.Generic;
+using LiteQuark.Runtime;
 using UnityEditor;
 using UnityEditor.IMGUI.Controls;
 using UnityEngine;
 
 namespace LiteQuark.Editor.LoadProfiler
 {
+    internal enum ProfilerViewMode
+    {
+        Sessions,
+        Records,
+        Hotspots,
+        Timeline
+    }
+
     internal sealed class ProfilerWindow : EditorWindow
     {
         private TreeViewState _treeState;
         private ProfilerTreeView _treeView;
         private ProfilerTimelineView _timelineView;
         private SearchField _searchField;
-        private ProfilerTreeItem _selectedItem;
+        private readonly List<ProfilerSession> _selectedSessions = new();
+        private ProfilerSession _selectedSession;
+        private ProfilerRecord _selectedRecord;
         private Vector2 _detailScrollPos;
 
         private bool _autoRefresh = true;
         private float _refreshTimer;
         private const float RefreshInterval = 0.5f;
 
-        private int _selectedViewMode;
-        private readonly string[] _viewModeOptions = { "Sessions", "Records", "Hotspots", "Timeline" };
+        private ProfilerViewMode _selectedViewMode;
+
+        // 全局视图只展示操作本身，保留原会话供切回 Sessions 或 Timeline 时使用。
+        internal ProfilerSession DetailSession => _selectedViewMode is ProfilerViewMode.Records or ProfilerViewMode.Hotspots
+            ? null : _selectedSession;
 
         private bool _showAllSessions;
 
@@ -37,9 +52,9 @@ namespace LiteQuark.Editor.LoadProfiler
             _timelineView = new ProfilerTimelineView();
             _searchField = new SearchField();
 
-            _treeView.OnItemSelectionChanged += OnTreeViewItemSelected;
-            _treeView.OnMultipleItemsSelected += OnTreeViewMultipleItemsSelected;
+            _treeView.OnItemsSelected += OnTreeViewItemsSelected;
             _timelineView.OnRecordSelected += OnTimelineRecordSelected;
+            _treeView.Refresh();
 
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
         }
@@ -49,78 +64,32 @@ namespace LiteQuark.Editor.LoadProfiler
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
         }
 
-        private void OnTreeViewItemSelected(ProfilerTreeItem item)
+        private void OnTreeViewItemsSelected(List<ProfilerTreeItem> items)
         {
-            _selectedItem = item;
+            var first = items.Count > 0 ? items[0] : null;
+            _selectedSession = first?.Session;
+            _selectedRecord = first?.Record;
             _detailScrollPos = Vector2.zero;
 
-            // 如果选中了 Session，更新时间线视图（仅在非多选模式下）
-            if (item != null && item.LoadType == Runtime.AssetLoadEventType.Session && !_showAllSessions)
+            _selectedSessions.Clear();
+            foreach (var item in items)
             {
-                var sessions = ProfilerCore.Instance.GetAllSessions();
-                foreach (var session in sessions)
-                {
-                    if (session.SessionId == item.SessionId)
-                    {
-                        _timelineView.SetSession(session);
-                        break;
-                    }
-                }
+                if (item.Record == null) _selectedSessions.Add(item.Session);
             }
+            if (_selectedSessions.Count == 0 && _selectedSession != null) _selectedSessions.Add(_selectedSession);
+            if (!_showAllSessions) UpdateTimelineView();
         }
 
-        private void OnTreeViewMultipleItemsSelected(System.Collections.Generic.List<ProfilerTreeItem> items)
+        private void OnTimelineRecordSelected(ProfilerRecord record, ProfilerSession session)
         {
-            if (items == null || items.Count == 0) return;
-
-            // 筛选出 Session 类型的项目
-            var sessionItems = items.FindAll(i => i.LoadType == Runtime.AssetLoadEventType.Session);
-            if (sessionItems.Count > 1)
-            {
-                // 多个 Session 被选中，更新时间线视图为多 Session 模式
-                var allSessions = ProfilerCore.Instance.GetAllSessions();
-                var selectedSessions = new System.Collections.Generic.List<ProfilerSession>();
-
-                foreach (var sessionItem in sessionItems)
-                {
-                    var session = allSessions.Find(s => s.SessionId == sessionItem.SessionId);
-                    if (session != null)
-                    {
-                        selectedSessions.Add(session);
-                    }
-                }
-
-                if (selectedSessions.Count > 1)
-                {
-                    _timelineView.SetSessions(selectedSessions);
-                }
-            }
-        }
-
-        private void OnTimelineRecordSelected(ProfilerRecord record)
-        {
-            if (record == null) return;
-
-            // 创建一个临时的 TreeItem 用于显示详情
-            _selectedItem = new ProfilerTreeItem
-            {
-                displayName = Runtime.PathUtils.GetFileName(record.DisplayPath),
-                Path = record.DisplayPath,
-                Duration = record.Duration,
-                Size = record.Size,
-                IsSuccess = record.IsSuccess,
-                RecordId = record.RecordId,
-                SessionId = record.SessionId,
-                LoadType = record.Type,
-                LoadSource = record.Source,
-                Dependencies = record.Dependencies,
-                Timestamp = record.StartTimestamp,
-            };
+            _selectedSession = session;
+            _selectedRecord = record;
             _detailScrollPos = Vector2.zero;
-
-            // 联动选中 TreeView 中的对应项目
-            _treeView?.SelectByRecordId(record.RecordId);
-
+            if (_showAllSessions)
+            {
+                _selectedSessions.Clear();
+                _selectedSessions.Add(session);
+            }
             Repaint();
         }
 
@@ -128,7 +97,8 @@ namespace LiteQuark.Editor.LoadProfiler
         {
             if (state == PlayModeStateChange.EnteredPlayMode || state == PlayModeStateChange.ExitingPlayMode)
             {
-                _treeView?.Reload();
+                ClearSelection();
+                _treeView.Refresh();
                 Repaint();
             }
         }
@@ -141,7 +111,7 @@ namespace LiteQuark.Editor.LoadProfiler
                 if (_refreshTimer >= RefreshInterval)
                 {
                     _refreshTimer = 0;
-                    _treeView?.Reload();
+                    RefreshView();
                     Repaint();
                 }
             }
@@ -162,7 +132,7 @@ namespace LiteQuark.Editor.LoadProfiler
             using (new EditorGUILayout.HorizontalScope())
             {
                 // 时间线模式使用不同的布局
-                if (_selectedViewMode == 3) // Timeline
+                if (_selectedViewMode == ProfilerViewMode.Timeline)
                 {
                     DrawTimelineView();
                 }
@@ -184,18 +154,14 @@ namespace LiteQuark.Editor.LoadProfiler
                 if (newEnabled != isEnabled && Application.isPlaying)
                 {
                     ProfilerCore.Instance.SetEnabled(newEnabled);
+                    RefreshView();
                 }
 
                 GUILayout.Space(10);
 
                 // View mode
-                EditorGUI.BeginChangeCheck();
-                _selectedViewMode = EditorGUILayout.Popup(_selectedViewMode, _viewModeOptions, EditorStyles.toolbarPopup, GUILayout.Width(80));
-                if (EditorGUI.EndChangeCheck())
-                {
-                    _treeView.CurrentViewMode = (ProfilerTreeView.ViewMode)_selectedViewMode;
-                    _treeView.Reload();
-                }
+                var mode = (ProfilerViewMode)EditorGUILayout.EnumPopup(_selectedViewMode, EditorStyles.toolbarPopup, GUILayout.Width(80));
+                if (mode != _selectedViewMode) SetViewMode(mode);
 
                 GUILayout.Space(10);
 
@@ -205,19 +171,15 @@ namespace LiteQuark.Editor.LoadProfiler
                 // Manual refresh
                 if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(60)))
                 {
-                    _treeView?.Reload();
+                    RefreshView();
                 }
 
                 GUILayout.Space(10);
 
                 // Clear
-                if (GUILayout.Button("Clear", EditorStyles.toolbarButton, GUILayout.Width(50)))
+                if (GUILayout.Button("Clear", EditorStyles.toolbarButton, GUILayout.Width(50)) && Application.isPlaying)
                 {
-                    if (Application.isPlaying)
-                    {
-                        ProfilerCore.Instance.Clear();
-                        _treeView?.Reload();
-                    }
+                    ClearHistory();
                 }
 
                 GUILayout.FlexibleSpace();
@@ -228,6 +190,39 @@ namespace LiteQuark.Editor.LoadProfiler
                     ShowExportMenu();
                 }
             }
+        }
+
+        internal void SetViewMode(ProfilerViewMode mode)
+        {
+            _selectedViewMode = mode;
+            if (mode != ProfilerViewMode.Timeline) _treeView.CurrentViewMode = mode;
+            RefreshView();
+            if (mode != ProfilerViewMode.Timeline && _selectedRecord != null && _selectedSession != null)
+            {
+                _treeView.SelectRecord(_selectedSession, _selectedRecord);
+            }
+        }
+
+        private void RefreshView()
+        {
+            if (_selectedViewMode == ProfilerViewMode.Timeline) UpdateTimelineView();
+            else _treeView.Refresh();
+        }
+
+        private void ClearSelection()
+        {
+            _selectedSessions.Clear();
+            _selectedSession = null;
+            _selectedRecord = null;
+            _timelineView.Clear();
+            _treeView.SetSelection(System.Array.Empty<int>());
+        }
+
+        internal void ClearHistory()
+        {
+            ProfilerCore.Instance.Clear();
+            ClearSelection();
+            _treeView.Refresh();
         }
 
         private void ShowExportMenu()
@@ -316,7 +311,7 @@ namespace LiteQuark.Editor.LoadProfiler
                 DrawStatItem("Assets", stats.AssetCount.ToString());
                 DrawStatItem("Avg Bundle", $"{stats.AverageBundleDuration:F1}ms");
                 DrawStatItem("Avg Asset", $"{stats.AverageAssetDuration:F1}ms");
-                DrawStatItem("Total Size", LiteEditorUtils.GetSizeString(stats.TotalSize));
+                DrawStatItem("Loaded File Size", LiteEditorUtils.GetSizeString(stats.TotalSize));
                 DrawStatItem("Failed", stats.FailedCount.ToString(), stats.FailedCount > 0 ? ProfilerStyles.ErrorColor : ProfilerStyles.SuccessColor);
             }
         }
@@ -373,27 +368,7 @@ namespace LiteQuark.Editor.LoadProfiler
 
         private void UpdateTimelineView()
         {
-            if (_showAllSessions)
-            {
-                var sessions = ProfilerCore.Instance.GetRecentSessions(100);
-                _timelineView.SetSessions(sessions);
-            }
-            else if (_selectedItem != null && _selectedItem.LoadType == Runtime.AssetLoadEventType.Session)
-            {
-                var sessions = ProfilerCore.Instance.GetAllSessions();
-                foreach (var session in sessions)
-                {
-                    if (session.SessionId == _selectedItem.SessionId)
-                    {
-                        _timelineView.SetSession(session);
-                        break;
-                    }
-                }
-            }
-            else
-            {
-                _timelineView.Clear();
-            }
+            _timelineView.SetSessions(_showAllSessions ? ProfilerCore.Instance.GetAllSessions() : _selectedSessions);
         }
 
         private void DrawDetailPanel()
@@ -402,44 +377,57 @@ namespace LiteQuark.Editor.LoadProfiler
             {
                 EditorGUILayout.LabelField("Details", EditorStyles.boldLabel);
 
-                if (_selectedItem == null)
+                var session = DetailSession;
+                var record = _selectedRecord;
+                if (session == null && record == null)
                 {
                     EditorGUILayout.LabelField("Select an item to view details", EditorStyles.centeredGreyMiniLabel);
                     return;
                 }
 
                 _detailScrollPos = EditorGUILayout.BeginScrollView(_detailScrollPos);
-
-                EditorGUILayout.LabelField("Name", _selectedItem.displayName);
-                EditorGUILayout.LabelField("Type", _selectedItem.LoadType.ToString());
-                EditorGUILayout.LabelField("Source", _selectedItem.LoadSource.ToString());
-                EditorGUILayout.LabelField("Duration", $"{_selectedItem.Duration:F2}ms");
-                EditorGUILayout.LabelField("Status", _selectedItem.IsSuccess ? "Success" : "Failed");
-
-                if (_selectedItem.Size > 0)
+                var path = record?.DisplayPath ?? session.RequestPath;
+                var state = record == null ? session.State :
+                    record.IsSuccess ? ProfilerSessionState.Succeeded : ProfilerSessionState.Failed;
+                EditorGUILayout.LabelField("Name", PathUtils.GetFileName(path));
+                EditorGUILayout.LabelField("Type", (record?.Type ?? AssetLoadEventType.Session).ToString());
+                if (record != null) EditorGUILayout.LabelField("Source", record.Source.ToString());
+                if (record == null)
                 {
-                    EditorGUILayout.LabelField("Size", LiteEditorUtils.GetSizeString(_selectedItem.Size));
+                    EditorGUILayout.LabelField("Duration", $"{session.TotalDuration:F2}ms");
                 }
+                else
+                {
+                    var interval = new ProfilerRecordInterval(record, session);
+                    EditorGUILayout.LabelField(interval.DurationLabel, $"{interval.Duration:F2}ms");
+                    if (interval.IsClipped) EditorGUILayout.LabelField("Full Operation", $"{record.Duration:F2}ms");
+                }
+                using (new ColorScope(ProfilerStyles.GetStateColor(state)))
+                {
+                    EditorGUILayout.LabelField("Status", state.ToString());
+                }
+
+                var size = record?.Size ?? session.TotalSize;
+                if (size > 0) EditorGUILayout.LabelField("Size", LiteEditorUtils.GetSizeString(size));
 
                 EditorGUILayout.Space();
                 EditorGUILayout.LabelField("Path", EditorStyles.boldLabel);
-                EditorGUILayout.SelectableLabel(_selectedItem.Path, EditorStyles.textField, GUILayout.Height(40));
+                EditorGUILayout.SelectableLabel(path, EditorStyles.textField, GUILayout.Height(40));
 
-                if (_selectedItem.Dependencies != null && _selectedItem.Dependencies.Length > 0)
+                if (record?.Dependencies.Length > 0)
                 {
                     EditorGUILayout.Space();
-                    EditorGUILayout.LabelField($"Dependencies ({_selectedItem.Dependencies.Length})", EditorStyles.boldLabel);
-
-                    foreach (var dep in _selectedItem.Dependencies)
+                    EditorGUILayout.LabelField($"Declared dependencies ({record.Dependencies.Length})", EditorStyles.boldLabel);
+                    foreach (var dep in record.Dependencies)
                     {
-                        EditorGUILayout.LabelField(Runtime.PathUtils.GetFileName(dep), EditorStyles.miniLabel);
+                        EditorGUILayout.LabelField(PathUtils.GetFileName(dep), EditorStyles.miniLabel);
                     }
                 }
 
                 EditorGUILayout.Space();
                 EditorGUILayout.LabelField("IDs", EditorStyles.boldLabel);
-                EditorGUILayout.LabelField("Record ID", _selectedItem.RecordId.ToString());
-                EditorGUILayout.LabelField("Session ID", _selectedItem.SessionId.ToString());
+                if (record != null) EditorGUILayout.LabelField("Record ID", record.RecordId.ToString());
+                if (session != null) EditorGUILayout.LabelField("Session ID", session.SessionId.ToString());
 
                 EditorGUILayout.EndScrollView();
             }
