@@ -1,44 +1,43 @@
-using System;
-using UnityEngine.SceneManagement;
-
 namespace LiteQuark.Runtime
 {
     internal sealed partial class AssetManager
     {
-        public void LoadAssetAsync<T>(string assetKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<T>>> callback) where T : UnityEngine.Object
+        public void LoadAssetAsync<T>(AssetHandle<T> handle, AssetLoadPriority priority) where T : UnityEngine.Object
         {
+            var assetKey = handle.AssetKey;
             if (_isDisposed)
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(new AssetError(assetKey, "Asset loading is closed")));
+                handle.Fail(new AssetError(assetKey, "Asset loading is closed"));
                 return;
             }
 
             if (!_packInfo.TryGetBundleInfoByAssetKey(assetKey, out var bundleInfo))
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(new AssetError(assetKey, "Asset is not in the bundle manifest")));
+                handle.Fail(new AssetError(assetKey, "Asset is not in the bundle manifest"));
                 return;
             }
 
             var cache = GetOrCreateBundleCache(bundleInfo.BundlePath);
-            cache.LoadAssetAsync(assetKey, priority, callback);
+            cache.LoadAssetAsync(handle, priority);
         }
 
-        public void LoadSceneAsync(string sceneKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<Scene?>>> callback)
+        public void LoadSceneAsync(SceneHandle handle, AssetLoadPriority priority)
         {
+            var sceneKey = handle.SceneKey;
             if (_isDisposed)
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(sceneKey, "Scene loading is closed")));
+                handle.Fail(new AssetError(sceneKey, "Scene loading is closed"));
                 return;
             }
 
             if (!_packInfo.TryGetBundleInfoByAssetKey(sceneKey, out var bundleInfo))
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(sceneKey, "Scene is not in the bundle manifest")));
+                handle.Fail(new AssetError(sceneKey, "Scene is not in the bundle manifest"));
                 return;
             }
 
             var cache = GetOrCreateBundleCache(bundleInfo.BundlePath);
-            cache.LoadSceneAsync(sceneKey, priority, callback);
+            cache.LoadSceneAsync(handle, priority);
         }
     }
 }

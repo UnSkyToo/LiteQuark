@@ -10,7 +10,7 @@ namespace LiteQuark.Runtime
     /// </summary>
     public class SceneHandle : IAssetHandle<Scene?>
     {
-        private readonly UniTaskCompletionSource<Scene?> _tcs = new();
+        private UniTaskCompletionSource<Scene?> _tcs;
         private CancellationTokenRegistration _ctr;
         private AssetLoadProgress _progress;
         private IAssetLease<Scene?> _lease;
@@ -22,12 +22,17 @@ namespace LiteQuark.Runtime
         public bool IsDisposed => _isDisposed;
         public float Progress => _progress.Read();
         public Scene? Result => _lease?.Value;
-        internal UniTask<Scene?> Task => _tcs.Task;
+        internal string SceneKey { get; }
+
+        private UniTaskCompletionSource<Scene?> CompletionSource => _tcs ??= new UniTaskCompletionSource<Scene?>();
+        internal UniTask<Scene?> Task => State is AssetHandleState.Succeeded or AssetHandleState.Failed
+            ? UniTask.FromResult(Result)
+            : CompletionSource.Task;
         public UniTask.Awaiter GetAwaiter() => Task.AsUniTask().GetAwaiter();
 
-        internal SceneHandle(Action<Action<AssetLoadResult<IAssetLease<Scene?>>>> invoke,
-            Func<float> readProgress, CancellationToken ct)
+        internal SceneHandle(string sceneKey, Func<float> readProgress, CancellationToken ct)
         {
+            SceneKey = sceneKey;
             if (ct.IsCancellationRequested)
             {
                 Cancel(ct);
@@ -40,19 +45,27 @@ namespace LiteQuark.Runtime
             }
 
             _progress = new AssetLoadProgress(readProgress);
-            invoke(OnCompleted);
         }
 
-        private void OnCompleted(AssetLoadResult<IAssetLease<Scene?>> result)
+        internal void Succeed(IAssetLease<Scene?> lease)
         {
-            if (!TrySetTerminalState(result.Succeeded ? AssetHandleState.Succeeded : AssetHandleState.Failed, result.Error))
+            if (!TrySetTerminalState(AssetHandleState.Succeeded))
             {
-                result.Value?.Dispose();
+                // 请求已取消时，释放迟到的 Lease 以卸载场景。
+                lease.Dispose();
                 return;
             }
 
-            _lease = result.Value;
-            _tcs.TrySetResult(_lease?.Value);
+            _lease = lease;
+            _tcs?.TrySetResult(lease.Value);
+        }
+
+        internal void Fail(AssetError error)
+        {
+            if (TrySetTerminalState(AssetHandleState.Failed, error))
+            {
+                _tcs?.TrySetResult(null);
+            }
         }
 
         private bool TrySetTerminalState(AssetHandleState state, AssetError error = null)
@@ -73,7 +86,8 @@ namespace LiteQuark.Runtime
         {
             if (TrySetTerminalState(AssetHandleState.Cancelled))
             {
-                _tcs.TrySetCanceled(ct);
+                // 取消可能早于首次 await，保留原始 token 供后续等待者观察。
+                CompletionSource.TrySetCanceled(ct);
             }
         }
 

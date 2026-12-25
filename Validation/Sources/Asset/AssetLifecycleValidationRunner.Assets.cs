@@ -214,6 +214,13 @@ namespace LiteQuark.Editor
             }
         }
 
+        private static async UniTask<bool> ObserveCancellation(AssetHandle<TextAsset> handle, CancellationToken expected)
+        {
+            try { await handle; }
+            catch (OperationCanceledException ex) { return ex.CancellationToken == expected; }
+            return false;
+        }
+
         private static async UniTask SharedCancellationFailureRetry(ProfilerCore profiler)
         {
             var h = New(true, 1);
@@ -222,7 +229,11 @@ namespace LiteQuark.Editor
             var a = h.Asset<TextAsset>(TextPath, cts.Token);
             var interrupted = profiler.GetAllSessions();
             cts.Cancel();
-            try { await a; } catch (OperationCanceledException) { }
+            Check(a.GetAwaiter().IsCompleted && await ObserveCancellation(a, cts.Token) && await ObserveCancellation(a, cts.Token),
+                "Cancellation before the first await preserves the original token on repeated waits.");
+            var preCancelled = h.Asset<TextAsset>(TextPath, cts.Token);
+            Check(preCancelled.State == AssetHandleState.Cancelled && await ObserveCancellation(preCancelled, cts.Token) &&
+                profiler.GetAllSessions().Count == interrupted.Count, "A pre-cancelled Handle preserves its token without starting a request.");
             var original = new InvalidOperationException("Injected shared bundle failure");
             AssetHandle<TextAsset> b2 = null;
             AssetError oldError = null;
@@ -230,7 +241,8 @@ namespace LiteQuark.Editor
             {
                 await b;
                 oldError = b.Error;
-                Check(b.State == AssetHandleState.Failed && oldError.ResourceKey == "text.ab" &&
+                await b;
+                Check(b.State == AssetHandleState.Failed && b.Result == null && b.Error == oldError && oldError.ResourceKey == "text.ab" &&
                     oldError.Message == original.Message && ReferenceEquals(oldError.Exception, original),
                     "Failure publishes the actual failed Bundle and original exception before retry.");
                 b.Dispose();
@@ -711,8 +723,18 @@ namespace LiteQuark.Editor
             var h = New();
             var first = h.Asset<TextAsset>(TextPath);
             var second = h.Asset<TextAsset>(TextPath);
+            async UniTask<TextAsset> ObserveFirst()
+            {
+                await first;
+                return first.Result;
+            }
+            var waiter1 = ObserveFirst();
+            var waiter2 = ObserveFirst();
             await DriveAssetsUntil(() => first.IsDone && second.IsDone, "Shared asset delivery");
             var original = first.Result;
+            Check(waiter1.Status.IsCompleted() && waiter2.Status.IsCompleted() &&
+                await waiter1 == original && await waiter2 == original && await ObserveFirst() == original,
+                "Two pending waits and a later await on the same Handle see the delivered resource.");
             Check(original != null && second.Result == original && h.Locater.Calls["text.ab"] == 1, "Two owners share one native read.");
             first.Dispose();
             first.Dispose();
@@ -720,7 +742,10 @@ namespace LiteQuark.Editor
             Check(second.Result == original, "The remaining Handle protects its resource.");
             second.Dispose();
             var cached = h.Asset<TextAsset>(TextPath);
-            Check(cached.IsDone && cached.Result == original, "Retention reuses the original asset.");
+            Check(cached.GetAwaiter().IsCompleted, "A retained asset completes synchronously.");
+            await cached;
+            await cached;
+            Check(cached.Result == original, "Repeated waits on a cache hit preserve the original asset.");
             var scale = Time.timeScale;
             try
             {
@@ -749,12 +774,14 @@ namespace LiteQuark.Editor
             h.Provider.Tick(0);
             var native = h.Finish("text.ab", true);
             LiteRuntime.Task.Tick(0);
+            var waiter1 = ObserveCancellation(cancelled, token.Token);
+            var waiter2 = ObserveCancellation(cancelled, token.Token);
             token.Cancel();
-            var observed = false;
-            try { await cancelled; } catch (OperationCanceledException) { observed = true; }
-            Check(observed && native != null && cancelled.Result == null, "Cancellation finishes only this consumer.");
+            Check(waiter1.Status.IsCompleted() && waiter2.Status.IsCompleted() && await waiter1 && await waiter2 &&
+                native != null && cancelled.Result == null, "Both pending waits immediately observe the same cancellation token.");
             await DriveAssetsUntil(() => other.IsDone, "Remaining asset consumer");
-            Check(other.Result != null && cancelled.Result == null, "Only the remaining owner receives the late asset.");
+            Check(other.Result != null && cancelled.Result == null && await ObserveCancellation(cancelled, token.Token),
+                "Late delivery completes the other owner and preserves cancellation on a subsequent await.");
             other.Dispose();
             h.Assets.UnloadUnusedAssets();
             Check(native == null, "The native Bundle is released after the read settles.");

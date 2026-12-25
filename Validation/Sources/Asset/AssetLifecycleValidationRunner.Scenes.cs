@@ -12,10 +12,18 @@ namespace LiteQuark.Editor
 {
     internal sealed partial class AssetLifecycleValidationRunner : BundleValidation
     {
+        private static async UniTask<bool> ObserveCancellation(SceneHandle handle, CancellationToken expected)
+        {
+            try { await handle; }
+            catch (OperationCanceledException ex) { return ex.CancellationToken == expected; }
+            return false;
+        }
+
         private static async UniTask SubmittedScene()
         {
             var h = New(true);
-            var handle = h.Scene();
+            using var token = new CancellationTokenSource();
+            var cancelled = h.Scene(token.Token);
             h.Provider.Tick(0);
             var dependency = h.Finish("b.ab", true);
             var bundle = h.Finish("scene.ab", true);
@@ -28,6 +36,18 @@ namespace LiteQuark.Editor
             SceneManager.sceneLoaded += ObserveScene;
             try
             {
+                var waiting = ObserveCancellation(cancelled, token.Token);
+                LiteRuntime.Task.Tick(0);
+                token.Cancel();
+                Check(waiting.Status.IsCompleted() && await waiting && cancelled.Result == null,
+                    "Cancellation ends the pending wait immediately with the original token.");
+                await DriveAssetsUntil(() => lateSceneArrived && !SceneManager.GetSceneByName("validation_scene").isLoaded &&
+                    h.Refs("scene.ab") == 0, "Late scene delivery returns its lease and unloads the scene");
+                Check(cancelled.State == AssetHandleState.Cancelled && cancelled.Result == null &&
+                    await ObserveCancellation(cancelled, token.Token), "A later await still observes the original cancellation.");
+
+                lateSceneArrived = false;
+                var handle = h.Scene();
                 LiteRuntime.Task.Tick(0);
                 var shutdown = h.Shutdown();
                 Check(!lateSceneArrived && handle.State == AssetHandleState.Failed && handle.GetAwaiter().IsCompleted &&
@@ -131,8 +151,10 @@ namespace LiteQuark.Editor
             var h = New(true);
             var missing = h.Assets.LoadSceneHandle("missing/validation_scene.unity");
             h.Handles.Add(missing);
+            await missing;
+            await missing;
             Check(missing.State == AssetHandleState.Failed && missing.Result == null,
-                "A scene outside the manifest reserves no path.");
+                "Repeated waits on a missing scene finish normally without reserving the path.");
             var first = h.Scene();
             async UniTask<SceneHandle> RetryOnFailure()
             {
@@ -183,12 +205,13 @@ namespace LiteQuark.Editor
             await Cleanup();
 
             var h = New(true);
-            var cancelled = h.Scene(new CancellationToken(true));
-            var observed = false;
-            try { await cancelled; } catch (OperationCanceledException) { observed = true; }
-            Check(observed && h.Locater.Calls.Count == 0, "Pre-cancelled scene starts no Bundle work.");
+            var token = new CancellationToken(true);
+            var cancelled = h.Scene(token);
+            Check(await ObserveCancellation(cancelled, token) && await ObserveCancellation(cancelled, token) &&
+                h.Locater.Calls.Count == 0, "Pre-cancellation preserves its token across waits and starts no Bundle work.");
             var queued = h.Scene();
             queued.Dispose();
+            Check(await ObserveCancellation(queued, default), "Disposal cancels the scene before its first await.");
             using var duplicate = h.Assets.LoadSceneHandle(ScenePath);
             Check(duplicate.State == AssetHandleState.Failed && h.Locater.Calls.Count == 0,
                 "The cancelled consumer leaves its queued scene path reserved.");
@@ -205,6 +228,13 @@ namespace LiteQuark.Editor
         {
             var h = New();
             var first = h.Scene();
+            async UniTask<Scene?> ObserveFirst()
+            {
+                await first;
+                return first.Result;
+            }
+            var waiter1 = ObserveFirst();
+            var waiter2 = ObserveFirst();
             SceneVisitorInfo[] SceneVisitors() => h.Assets.GetVisitorInfo().BundleVisitors.Single(bundle => bundle.BundlePath == "scene.ab").SceneVisitors;
             void CheckDuplicate(string stage)
             {
@@ -216,6 +246,9 @@ namespace LiteQuark.Editor
             Check(SceneVisitors().Length == 0, "The debugger skips the scene while its Bundle is queued.");
             await DriveAssetsUntil(() => first.IsDone, "First scene load");
             var original = first.Result.Value;
+            Check(waiter1.Status.IsCompleted() && waiter2.Status.IsCompleted() &&
+                await waiter1 == original && await waiter2 == original && await ObserveFirst() == original,
+                "Both pending waiters and a later await observe the same scene.");
             var scenes = SceneVisitors();
             Check(scenes.Length == 1 && scenes[0].SceneName == ScenePath, "The debugger lists the managed path under its Bundle.");
             CheckDuplicate("loaded");

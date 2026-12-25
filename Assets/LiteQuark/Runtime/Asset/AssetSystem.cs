@@ -78,17 +78,20 @@ namespace LiteQuark.Runtime
             where T : UnityEngine.Object
         {
             var manager = _manager;
-            return new AssetHandle<T>(assetKey, callback =>
+            var handle = new AssetHandle<T>(assetKey, () => manager?.GetLoadProgress(assetKey, typeof(T)) ?? 0f, ct);
+            if (handle.IsDone)
             {
-                if (manager == null)
-                {
-                    LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(
-                        new AssetError(assetKey, "Asset manager is unavailable")));
-                    return;
-                }
+                return handle;
+            }
 
-                manager.LoadAssetAsync(assetKey, priority, callback);
-            }, () => manager?.GetLoadProgress(assetKey, typeof(T)) ?? 0f, ct);
+            if (manager == null)
+            {
+                handle.Fail(new AssetError(assetKey, "Asset manager is unavailable"));
+                return handle;
+            }
+
+            manager.LoadAssetAsync(handle, priority);
+            return handle;
         }
 
         public PreloadHandle<T> PreloadAssetHandle<T>(IEnumerable<string> assetPaths, AssetLoadPriority priority = AssetLoadPriority.Normal, CancellationToken ct = default) where T : UnityEngine.Object
@@ -125,18 +128,20 @@ namespace LiteQuark.Runtime
         {
             var sceneKey = AssetPath.ResolveScene(scenePath);
             var manager = _manager;
-
-            return new SceneHandle(callback =>
+            var handle = new SceneHandle(sceneKey, () => manager?.GetLoadProgress(sceneKey, typeof(Scene)) ?? 0f, ct);
+            if (handle.IsDone)
             {
-                if (manager == null)
-                {
-                    LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(
-                        new AssetError(sceneKey, "Asset manager is unavailable")));
-                    return;
-                }
+                return handle;
+            }
 
-                manager.LoadSceneAsync(sceneKey, priority, callback);
-            }, () => manager?.GetLoadProgress(sceneKey, typeof(Scene)) ?? 0f, ct);
+            if (manager == null)
+            {
+                handle.Fail(new AssetError(sceneKey, "Asset manager is unavailable"));
+                return handle;
+            }
+
+            manager.LoadSceneAsync(handle, priority);
+            return handle;
         }
 
         /// <summary>

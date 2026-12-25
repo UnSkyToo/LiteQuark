@@ -6,11 +6,12 @@ namespace LiteQuark.Runtime
 {
     internal sealed partial class AssetBundleCache
     {
-        public void LoadAssetAsync<T>(string assetKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<T>>> callback) where T : UnityEngine.Object
+        public void LoadAssetAsync<T>(AssetHandle<T> handle, AssetLoadPriority priority) where T : UnityEngine.Object
         {
+            var assetKey = handle.AssetKey;
             if (Stage is AssetCacheStage.Unloading or AssetCacheStage.Unloaded)
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(new AssetError(assetKey, "Bundle cache is unloading or unloaded")));
+                handle.Fail(new AssetError(assetKey, "Bundle cache is unloading or unloaded"));
                 return;
             }
 
@@ -26,7 +27,7 @@ namespace LiteQuark.Runtime
                 {
                     AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, requestLease, false);
                     requestLease.Dispose();
-                    LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<T>>.Failure(bundleResult.Error));
+                    handle.Fail(bundleResult.Error);
                     return;
                 }
 
@@ -34,22 +35,30 @@ namespace LiteQuark.Runtime
                 cache.LoadAssetAsync(requestLease, result =>
                 {
                     AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, requestLease, result.Succeeded);
-                    LiteUtils.SafeInvoke(callback, result);
+                    if (result.Succeeded)
+                    {
+                        handle.Succeed(result.Value);
+                    }
+                    else
+                    {
+                        handle.Fail(result.Error);
+                    }
                 });
             });
         }
 
-        public void LoadSceneAsync(string sceneKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<Scene?>>> callback)
+        public void LoadSceneAsync(SceneHandle handle, AssetLoadPriority priority)
         {
+            var sceneKey = handle.SceneKey;
             if (Stage is AssetCacheStage.Unloading or AssetCacheStage.Unloaded)
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(sceneKey, "Bundle cache is unloading or unloaded")));
+                handle.Fail(new AssetError(sceneKey, "Bundle cache is unloading or unloaded"));
                 return;
             }
 
             if (!TryCreateSceneCache(sceneKey, out var cache))
             {
-                LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(new AssetError(sceneKey, "Scene path is already in use")));
+                handle.Fail(new AssetError(sceneKey, "Scene path is already in use"));
                 return;
             }
 
@@ -61,7 +70,7 @@ namespace LiteQuark.Runtime
                 {
                     AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, false);
                     cache.CompleteUnload();
-                    LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(bundleResult.Error));
+                    handle.Fail(bundleResult.Error);
                     return;
                 }
 
@@ -69,7 +78,7 @@ namespace LiteQuark.Runtime
                 {
                     AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, false);
                     cache.CompleteUnload();
-                    LiteUtils.SafeInvoke(callback, AssetLoadResult<IAssetLease<Scene?>>.Failure(pathError));
+                    handle.Fail(pathError);
                     return;
                 }
 
@@ -77,7 +86,14 @@ namespace LiteQuark.Runtime
                 cache.LoadSceneAsync(Bundle, loadPath, result =>
                 {
                     AssetLoadEventDispatcher.DispatchEnd(AssetLoadEventType.Session, cache, result.Succeeded);
-                    LiteUtils.SafeInvoke(callback, result);
+                    if (result.Succeeded)
+                    {
+                        handle.Succeed(result.Value);
+                    }
+                    else
+                    {
+                        handle.Fail(result.Error);
+                    }
                 });
             });
         }
