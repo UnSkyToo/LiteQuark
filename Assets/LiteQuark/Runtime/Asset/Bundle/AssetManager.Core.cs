@@ -147,6 +147,16 @@ namespace LiteQuark.Runtime
             return _packInfo?.TryGetBundleInfoByAssetKey(assetKey, out _) ?? false;
         }
 
+        internal float GetLoadProgress(string assetKey, Type assetType)
+        {
+            if (_packInfo != null && _packInfo.TryGetBundleInfoByAssetKey(assetKey, out var bundleInfo) &&
+                TryGetBundleCache(bundleInfo.BundlePath, out var cache))
+            {
+                return cache.GetLoadProgress(assetKey, assetType);
+            }
+            return 0f;
+        }
+
         public void UnloadUnusedAssets(int maxDepth)
         {
             if (_isDisposed)

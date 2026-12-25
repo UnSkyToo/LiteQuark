@@ -1,46 +1,11 @@
 using System;
 using System.Collections.Generic;
-using UnityEngine.Pool;
 using UnityEngine.SceneManagement;
 
 namespace LiteQuark.Runtime
 {
     internal sealed partial class AssetBundleCache
     {
-        internal float GetLoadProgress(string assetKey, Type assetType)
-        {
-            if (IsLoaded)
-            {
-                var progress = assetType == typeof(Scene)
-                    ? (_sceneCacheMap != null && _sceneCacheMap.TryGetValue(assetKey, out var scene) ? scene.LoadProgress : 0f)
-                    : (_assetCacheMap.TryGetValue((assetKey, assetType), out var asset) ? asset.LoadProgress : 0f);
-                return 0.5f + 0.5f * progress;
-            }
-
-            // 只在读取进度时展开依赖图，共享包按一次物理加载计入进度。
-            using var _ = HashSetPool<AssetBundleCache>.Get(out var visited);
-            var total = SumBundleProgress(visited);
-            return 0.5f * total / visited.Count;
-        }
-
-        private float SumBundleProgress(HashSet<AssetBundleCache> visited)
-        {
-            if (!visited.Add(this))
-            {
-                return 0f;
-            }
-
-            var total = Bundle != null ? 1f : _manager.GetBundleProgress(BundlePath);
-            foreach (var dependency in DependencyList)
-            {
-                if (_manager.TryGetBundleCache(dependency, out var cache))
-                {
-                    total += cache.SumBundleProgress(visited);
-                }
-            }
-            return total;
-        }
-
         public void LoadAssetAsync<T>(string assetKey, AssetLoadPriority priority, Action<AssetLoadResult<IAssetLease<T>>> callback) where T : UnityEngine.Object
         {
             if (Stage is AssetCacheStage.Unloading or AssetCacheStage.Unloaded)
